@@ -3,11 +3,15 @@ name = "keepsave-public-api"
 version = "1.4.0-rc.1"
 edition = "2024"
 publish = false
-description = "KeepSave public HTTP endpoints during the Rust migration"
+description = "KeepSave public and authenticated read endpoints during the Rust migration"
 
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+jsonwebtoken = { version = "9.3.1", default-features = false }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "postgres", "uuid"] }
+sha2 = "0.10"
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "postgres", "uuid", "chrono"] }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
-uuid = "1"
+uuid = { version = "1", features = ["serde"] }

@@ -1,5 +1,8 @@
+mod agent_status;
 mod embed;
 mod http;
+mod metadata;
+mod session_auth;
 
 use axum::{Json, Router, http::StatusCode, middleware, response::IntoResponse, routing::get};
 use serde_json::json;
@@ -103,7 +106,18 @@ async fn run() -> Result<(), &'static str> {
         ("lock_timeout", "1000"),
         ("default_transaction_read_only", "on"),
     ]);
+    let zone = env::var("KEEPSAVE_RUST_RESPONSE_TIMEZONE").unwrap_or_else(|_| "UTC".into());
     let pool = PgPoolOptions::new()
+        .after_connect(move |conn, _| {
+            let zone = zone.clone();
+            Box::pin(async move {
+                sqlx::query("SELECT pg_catalog.set_config('TimeZone', $1, false)")
+                    .bind(zone)
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
         .max_connections(4)
         .acquire_timeout(Duration::from_secs(2))
         .connect_lazy_with(options);
@@ -122,7 +136,17 @@ async fn run() -> Result<(), &'static str> {
         .route("/healthz/", get(canonical_get))
         .route("/readyz/", get(canonical_get))
         .route("/api/docs/", get(canonical_get))
-        .route("/api/v1/embed-config/{id}/", get(canonical_get))
+        .route("/api/v1/embed-config/{id}/", get(canonical_get));
+    let app = match env::var("KEEPSAVE_RUST_AUTH_READS").as_deref() {
+        Ok("1") => app
+            .route("/api/v1/projects", get(metadata::projects))
+            .route("/api/v1/account/sessions", get(metadata::sessions))
+            .route("/api/v1/projects/", get(canonical_get))
+            .route("/api/v1/account/sessions/", get(canonical_get)),
+        Err(env::VarError::NotPresent) | Ok("0") => app,
+        _ => return Err("KEEPSAVE_RUST_AUTH_READS must be 0 or 1"),
+    };
+    let app = app
         .layer(middleware::from_fn_with_state(policies, http::apply))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(addr)

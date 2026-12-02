@@ -1,16 +1,9 @@
-name: Rust public API
+name: Rust API compatibility
 on:
   pull_request:
     paths:
       - 'backend-rust/**'
-      - 'backend/internal/api/openapi/core.json'
-      - 'backend/internal/api/handlers_embed.go'
-      - 'backend/internal/api/health.go'
-      - 'backend/internal/api/ratelimit.go'
-      - 'backend/internal/version/**'
-      - 'backend/internal/service/project_service.go'
-      - 'backend/internal/repository/project_repo.go'
-      - 'backend/migrations/postgres/**'
+      - 'backend/**'
       - 'frontend/vite.config.ts'
       - 'frontend/scripts/test-rust-public-proxy.mjs'
       - 'frontend/package*.json'
@@ -43,6 +36,13 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
           cargo build --locked
+      - uses: actions/setup-go@3041bf56c941b39c61721a86cd11f3bb1338122a # v5.2.0
+        with:
+          go-version: '1.27.3'
+          cache-dependency-path: backend/go.sum
+      - name: Build the Go parity reference from this checkout
+        working-directory: backend
+        run: CGO_ENABLED=0 go build -mod=readonly -trimpath -p=2 -o "$RUNNER_TEMP/keepsave-go" ./cmd/server
       - name: Exercise PostgreSQL and HTTP with Robot Framework
         env:
           PG_BIN: /usr/lib/postgresql/16/bin
@@ -52,6 +52,17 @@ jobs:
           "$RUNNER_TEMP/robot-venv/bin/pip" install robotframework==7.4.2
           export KEEPSAVE_RUST_TEST_BINARY="$PWD/target/debug/keepsave-public-api"
           "$RUNNER_TEMP/robot-venv/bin/python" -m robot --outputdir "$RUNNER_TEMP/robot-report" tests/acceptance.robot
+      - name: Compare authenticated reads in a private loopback network
+        run: |
+          for zone in Asia/Bangkok UTC; do
+            sudo unshare --net -- sh -ec '
+            ip link set lo up
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups env HOME="$3" \
+              KEEPSAVE_PARITY_TIMEZONE="$5" PG_BIN=/usr/lib/postgresql/16/bin KEEPSAVE_GO_TEST_BINARY="$4/keepsave-go" \
+              KEEPSAVE_RUST_TEST_BINARY="$PWD/target/debug/keepsave-public-api" \
+              "$4/robot-venv/bin/python" -m robot --outputdir "$4/auth-parity-report/$5" tests/auth_parity.robot
+          ' sh "$(id -u)" "$(id -g)" "$HOME" "$RUNNER_TEMP" "$zone"
+          done
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af
         with:
           node-version: '24.22.2'

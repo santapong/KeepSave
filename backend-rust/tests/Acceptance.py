@@ -65,6 +65,10 @@ class Acceptance:
 
     @keyword
     def create_private_database(self):
+        self._create_private_cluster()
+        self._sql(SCHEMA)
+
+    def _create_private_cluster(self):
         """Start a fresh PG with no TCP listener, using explicit local binaries."""
         self.pg_bin = Path(os.environ['PG_BIN']).resolve(strict=True)
         self.binary = Path(os.environ['KEEPSAVE_RUST_TEST_BINARY']).resolve(strict=True)
@@ -83,7 +87,6 @@ class Acceptance:
         if result.returncode:
             raise RuntimeError('initdb failed: ' + result.stderr[-1000:])
         self._start_database()
-        self._sql(SCHEMA)
 
     def _start_database(self):
         with (self.root / 'postgres.log').open('ab') as output:
@@ -104,10 +107,16 @@ class Acceptance:
 
     @keyword
     def start_public_api(self):
-        env = {**self.env, 'KEEPSAVE_RUST_LISTEN': '127.0.0.1:0',
+        self._start_rust_api('embed_reader', {})
+
+    def _database_url(self, role):
+        return f'postgresql://{role}@localhost/postgres?' + urlencode({
+            'host': str(self.root), 'port': self.pg_port, 'sslmode': 'disable'})
+
+    def _start_rust_api(self, role, extra_env):
+        env = {**self.env, **extra_env, 'KEEPSAVE_RUST_LISTEN': '127.0.0.1:0',
                'CORS_ORIGINS': 'https://widget.example',
-               'KEEPSAVE_RUST_DATABASE_URL': 'postgresql://embed_reader@localhost/postgres?'
-                   + urlencode({'host': str(self.root), 'port': self.pg_port, 'sslmode': 'disable'})}
+               'KEEPSAVE_RUST_DATABASE_URL': self._database_url(role)}
         self.api = subprocess.Popen([str(self.binary)], cwd=self.root, env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                     start_new_session=True)

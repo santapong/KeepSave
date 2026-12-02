@@ -1,0 +1,166 @@
+//! Verification for the opt-in, RS256-only human metadata reads.
+use axum::{
+    Json,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use chrono::{DateTime, Utc};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
+use serde::Deserialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
+
+pub(crate) struct Human {
+    pub(crate) user_id: Uuid,
+    pub(crate) session_id: Uuid,
+}
+
+#[derive(Deserialize)]
+struct Claims {
+    user_id: Uuid,
+    token_type: String,
+    exp: i64,
+    nbf: Option<i64>,
+    sid: Option<String>,
+    jti: Option<String>,
+    lease_id: Option<Uuid>,
+}
+
+pub(crate) enum ReadError {
+    NoBearer,
+    BadFormat,
+    Invalid,
+    AgentForbidden,
+    Storage,
+    Projection,
+}
+
+impl IntoResponse for ReadError {
+    fn into_response(self) -> Response {
+        let (status, message) = match self {
+            Self::NoBearer => (StatusCode::UNAUTHORIZED, "authorization header required"),
+            Self::BadFormat => (StatusCode::UNAUTHORIZED, "invalid authorization format"),
+            Self::Invalid => (StatusCode::UNAUTHORIZED, "invalid or expired token"),
+            Self::AgentForbidden => (
+                StatusCode::FORBIDDEN,
+                "agent token not permitted for this operation",
+            ),
+            Self::Projection => (StatusCode::INTERNAL_SERVER_ERROR, "internal error"),
+            Self::Storage => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "service temporarily unavailable",
+            ),
+        };
+        let mut detail = json!({ "code": status.as_u16(), "message": message });
+        if status == StatusCode::INTERNAL_SERVER_ERROR {
+            detail["error_code"] = "INTERNAL".into();
+        } else if status == StatusCode::SERVICE_UNAVAILABLE {
+            detail["error_code"] = "SERVICE_UNAVAILABLE".into();
+        }
+        let mut response = (status, Json(json!({ "error": detail }))).into_response();
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json; charset=utf-8"),
+        );
+        response
+    }
+}
+
+pub(crate) async fn authenticate(
+    pool: &PgPool,
+    headers: &HeaderMap,
+) -> Result<(Human, Transaction<'static, Postgres>), ReadError> {
+    let header = headers
+        .get(header::AUTHORIZATION)
+        .filter(|value| !value.as_bytes().is_empty())
+        .ok_or(ReadError::NoBearer)?;
+    let bytes = header
+        .as_bytes()
+        .strip_prefix(b"Bearer ")
+        .ok_or(ReadError::BadFormat)?;
+    let raw_token = std::str::from_utf8(bytes).map_err(|_| ReadError::Invalid)?;
+    let header = decode_header(raw_token).map_err(|_| ReadError::Invalid)?;
+    if header.alg != Algorithm::RS256 {
+        return Err(ReadError::Invalid);
+    }
+    let kid = header
+        .kid
+        .filter(|kid| !kid.is_empty())
+        .ok_or(ReadError::Invalid)?;
+
+    // The caller uses this snapshot to select its response, then commits before delivery.
+    let mut tx = pool
+        .begin_with("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await
+        .map_err(|_| ReadError::Storage)?;
+    let public_key = sqlx::query_scalar::<_, Vec<u8>>(
+        "SELECT public_key FROM public.jwt_keys WHERE kid = $1 AND alg = 'RS256'
+         AND status IN ('signing', 'verifying') AND public_key IS NOT NULL",
+    )
+    .bind(kid)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| ReadError::Storage)?
+    .ok_or(ReadError::Invalid)?;
+    let mut policy = Validation::new(Algorithm::RS256);
+    policy.leeway = 0;
+    policy.validate_nbf = true;
+    // KeepSave's human/agent JWT profile does not bind a transport audience.
+    policy.validate_aud = false;
+    let claims = decode::<Claims>(raw_token, &DecodingKey::from_rsa_der(&public_key), &policy)
+        .map_err(|_| ReadError::Invalid)?
+        .claims;
+    let now = Utc::now().timestamp();
+    // Go rejects expiration at the current second, including for agent credentials.
+    if claims.exp <= now || claims.nbf.is_some_and(|nbf| nbf > now) {
+        return Err(ReadError::Invalid);
+    }
+    if claims.token_type == "agent" {
+        if let Some(jti) = claims.jti.as_deref().filter(|jti| !jti.is_empty()) {
+            let active = crate::agent_status::active(&mut tx, jti, claims.lease_id)
+                .await
+                .map_err(|_| ReadError::Invalid)?;
+            if !active {
+                return Err(ReadError::Invalid);
+            }
+        }
+        return Err(ReadError::AgentForbidden);
+    }
+    let sid = claims.sid.as_deref().ok_or(ReadError::Invalid)?;
+    if claims.token_type != "human" || claims.user_id.is_nil() || claims.jti.as_deref() != Some(sid)
+    {
+        return Err(ReadError::Invalid);
+    }
+    let session_id = Uuid::parse_str(sid).map_err(|_| ReadError::Invalid)?;
+    if session_id.is_nil() {
+        return Err(ReadError::Invalid);
+    }
+    let expiry = DateTime::<Utc>::from_timestamp(claims.exp, 0).ok_or(ReadError::Invalid)?;
+    let active = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+            SELECT 1 FROM public.session_tokens s JOIN public.users u ON u.id = s.user_id
+            WHERE s.id = $1 AND s.user_id = $2 AND s.token_hash = $3
+              AND NOT s.revoked AND s.expires_at = $4 AND s.expires_at > clock_timestamp()
+        )",
+    )
+    .bind(session_id)
+    .bind(claims.user_id)
+    .bind(format!("{:x}", Sha256::digest(raw_token.as_bytes())))
+    .bind(expiry)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| ReadError::Storage)?;
+    if !active {
+        return Err(ReadError::Invalid);
+    }
+
+    Ok((
+        Human {
+            user_id: claims.user_id,
+            session_id,
+        },
+        tx,
+    ))
+}
