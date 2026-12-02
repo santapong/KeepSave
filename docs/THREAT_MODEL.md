@@ -109,3 +109,7 @@ origin validation, outage/restart/upgrade tests and supported-client contracts.
 No unmeasured residual-risk score, throughput, uptime or exactly-once claim is
 made. See [architecture](ARCHITECTURE.md), [core ADR](adr/0028-core-identity-and-vault-release.md)
 and [self-hosted reference](../deploy/self-hosted/README.md).
+
+## Local Rust migration candidate (3 December 2026)
+
+The opt-in public API uses its own loopback listener and local PostgreSQL connection. Its widget query requires only the project id, enabled flag, deletion status and allowed origins. Grant its database role SELECT on those columns alone. It has no vault master or user-session verification key. Group missing, disabled, tombstoned and failed reads under the existing public refusal. Apply the dedicated limit to the socket peer before parsing the identifier. A proxy would collapse multiple callers into one peer. The optional Vite development proxy forwards just the public GET path to the fixed loopback host, without client credentials. External routing, per-client ingress limits and TLS are separate installation work. The scope and staged handover are recorded in [ADR-0030](adr/0030-incremental-rust-backend.md).

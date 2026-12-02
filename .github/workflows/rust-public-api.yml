@@ -1,0 +1,62 @@
+name: Rust public API
+on:
+  pull_request:
+    paths:
+      - 'backend-rust/**'
+      - 'backend/internal/api/openapi/core.json'
+      - 'backend/internal/api/handlers_embed.go'
+      - 'backend/internal/api/health.go'
+      - 'backend/internal/api/ratelimit.go'
+      - 'backend/internal/version/**'
+      - 'backend/internal/service/project_service.go'
+      - 'backend/internal/repository/project_repo.go'
+      - 'backend/migrations/postgres/**'
+      - 'frontend/vite.config.ts'
+      - 'frontend/scripts/test-rust-public-proxy.mjs'
+      - 'frontend/package*.json'
+      - '.github/workflows/rust-public-api.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_BUILD_JOBS: 2
+    defaults:
+      run:
+        working-directory: backend-rust
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Select the tested Rust toolchain
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
+          rustup override set 1.99.1
+      - name: Check and build the API
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --locked
+      - name: Exercise PostgreSQL and HTTP with Robot Framework
+        env:
+          PG_BIN: /usr/lib/postgresql/16/bin
+        run: |
+          test -x "$PG_BIN/initdb"
+          python3 -m venv "$RUNNER_TEMP/robot-venv"
+          "$RUNNER_TEMP/robot-venv/bin/pip" install robotframework==7.4.2
+          export KEEPSAVE_RUST_TEST_BINARY="$PWD/target/debug/keepsave-public-api"
+          "$RUNNER_TEMP/robot-venv/bin/python" -m robot --outputdir "$RUNNER_TEMP/robot-report" tests/acceptance.robot
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af
+        with:
+          node-version: '24.22.2'
+      - name: Check local frontend routing
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts --no-audit
+          node --test scripts/test-rust-public-proxy.mjs

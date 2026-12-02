@@ -7,7 +7,7 @@ Current entry points are in [the hub](README.md) and [status](STATUS.md).
 Historical bodies and dated execution evidence remain distinct from current
 source explanations. Retained client examples may still need repair/qualification.
 
-**200 documents.** Regenerate with `python3 scripts/check_docs.py --write-map`.
+**202 documents.** Regenerate with `python3 scripts/check_docs.py --write-map`.
 Validate with `python3 scripts/check_docs.py`. The checker reports unresolved
 historical/vendored links separately; it does not imply those old examples work.
 
@@ -35,6 +35,7 @@ historical/vendored links separately; it does not imply those old examples work.
 | [CLAUDE.md](../CLAUDE.md) | Governing development rules |
 | [README.md](../README.md) | Current product / operator guide |
 | [Roadmap.md](../Roadmap.md) | Current product / operator guide |
+| [backend-rust/README.md](../backend-rust/README.md) | Current product / operator guide |
 | [backend/internal/runs/README.md](../backend/internal/runs/README.md) | Source / client / fixture guide |
 | [backend/migrations/README.md](../backend/migrations/README.md) | Source / client / fixture guide |
 | [deploy/runner/README.md](../deploy/runner/README.md) | Current product / operator guide |
@@ -99,6 +100,7 @@ historical/vendored links separately; it does not imply those old examples work.
 | [docs/adr/0027-self-hosted-team-topology.md](adr/0027-self-hosted-team-topology.md) | Decision record / governance |
 | [docs/adr/0028-core-identity-and-vault-release.md](adr/0028-core-identity-and-vault-release.md) | Decision record / governance |
 | [docs/adr/0029-harness-neutral-platform.md](adr/0029-harness-neutral-platform.md) | Decision record / governance |
+| [docs/adr/0030-incremental-rust-backend.md](adr/0030-incremental-rust-backend.md) | Decision record / governance |
 | [docs/adr/README.md](adr/README.md) | Decision record / governance |
 | [docs/archive/DEPLOY_VERCEL_LEGACY.md](archive/DEPLOY_VERCEL_LEGACY.md) | Historical observation / research |
 | [docs/archive/EMBED_ORIGIN_LEGACY.md](archive/EMBED_ORIGIN_LEGACY.md) | Historical observation / research |

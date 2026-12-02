@@ -37,6 +37,8 @@ changes remain on the integration line. See the
 `app.keepsave.draveniq.dev` is the intended application origin; this backend work
 has not deployed it.
 
+The [Rust backend migration](backend-rust/README.md) now includes the public widget bootstrap, API document and health probes. Go still serves the authenticated application routes.
+
 ## Developer guides and interface checks
 
 Open **Documentation** in a running workspace for 13 searchable task guides.

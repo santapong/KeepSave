@@ -68,6 +68,7 @@ acceptance must not be read as Security Engineer/Tech Lead approval.
 | 0027 | [Self-hosted team control and runner topology](0027-self-hosted-team-topology.md) | Sponsor-authorized implementation; independent reviews pending |
 | 0028 | [Core identity and reliable vault release](0028-core-identity-and-vault-release.md) | Sponsor-authorized implementation; independent reviews pending |
 | 0029 | [Harness-neutral access platform](0029-harness-neutral-platform.md) | Sponsor-authorized implementation; independent reviews pending |
+| 0030 | [Incremental Rust backend migration](0030-incremental-rust-backend.md) | Proposed |
 
 ## Scope changes and publication
 
