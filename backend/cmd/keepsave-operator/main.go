@@ -51,7 +51,7 @@ func run() error {
 	// Derive the existing audit key exactly as the API does; no new key format.
 	key := cfg.MasterKey
 	if cfg.KeyProvider == "vault" {
-		p, e := keyprovider.NewVaultProvider(nil, cfg.VaultAddr, cfg.VaultToken, cfg.VaultKeyName, cfg.VaultCiphertext)
+		p, e := keyprovider.NewVaultProvider(cfg.VaultHTTPClient(), cfg.VaultAddr, cfg.VaultToken, cfg.VaultKeyName, cfg.VaultCiphertext)
 		if e != nil {
 			return e
 		}

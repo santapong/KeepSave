@@ -31,7 +31,7 @@ remote CI success and production acceptance are distinct events. Source candidat
 main at `202cc5d` on October 3. The
 [publication note](../releases/2026-10-03-source-publication.md) records that bounded
 owner-authorized exception. It did not establish a release/tag/deployment or
-standing waiver of future independent review. Package version stays 1.4.0-rc.1.
+standing waiver of future independent review. The October baseline package was `1.4.0-rc.1`.
 
 October 3 main/develop CI was checked failed on October 4. Exact-revision green
 remote evidence and release reviews remain gates; tests on an earlier candidate

@@ -286,6 +286,22 @@ func TestVaultProviderNoRetryOnAuthFailure(t *testing.T) {
 	}
 }
 
+func TestVaultProviderRejectsRedirectWithoutLoggingResponseBody(t *testing.T) {
+	const marker = "synthetic-sensitive-response-marker"
+	client := &countingHTTP{inner: &fakeHTTP{status: http.StatusTemporaryRedirect, body: marker}}
+	p, err := NewVaultProvider(client, "https://vault.example", "fixture", "k", "vault:v1:fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = p.GetMasterKey(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "307") || strings.Contains(err.Error(), marker) {
+		t.Fatalf("expected a redacted redirect error, got %v", err)
+	}
+	if client.calls != 1 {
+		t.Fatalf("redirect must fail before retry, got %d calls", client.calls)
+	}
+}
+
 // countingHTTP wraps a VaultHTTPClient and counts calls.
 type countingHTTP struct {
 	inner VaultHTTPClient

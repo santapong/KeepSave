@@ -7,7 +7,7 @@ Current entry points are in [the hub](README.md) and [status](STATUS.md).
 Historical bodies and dated execution evidence remain distinct from current
 source explanations. Retained client examples may still need repair/qualification.
 
-**200 documents.** Regenerate with `python3 scripts/check_docs.py --write-map`.
+**201 documents.** Regenerate with `python3 scripts/check_docs.py --write-map`.
 Validate with `python3 scripts/check_docs.py`. The checker reports unresolved
 historical/vendored links separately; it does not imply those old examples work.
 
@@ -31,6 +31,7 @@ historical/vendored links separately; it does not imply those old examples work.
 | [.claude/skills/workflow/frameworks/aidlc.md](../.claude/skills/workflow/frameworks/aidlc.md) | Vendored/local workflow guidance |
 | [.claude/skills/workflow/frameworks/lightweight.md](../.claude/skills/workflow/frameworks/lightweight.md) | Vendored/local workflow guidance |
 | [.claude/skills/workflow/frameworks/sdlc.md](../.claude/skills/workflow/frameworks/sdlc.md) | Vendored/local workflow guidance |
+| [AGENTS.md](../AGENTS.md) | Current product / operator guide |
 | [CHANGELOG.md](../CHANGELOG.md) | Current product / operator guide |
 | [CLAUDE.md](../CLAUDE.md) | Governing development rules |
 | [README.md](../README.md) | Current product / operator guide |

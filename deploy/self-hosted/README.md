@@ -33,7 +33,10 @@ runner. The implemented runner reference requires its own host and a restricted 
 - Supply separate runtime/database env files **outside the checkout** with
   mode0600. Examples contain placeholders only; the production file has no
   fallback passwords, master key or signing secret. Vault Transit is the
-  production reference key source. Preserve its key versions and wrapped root.
+  production reference key source. Use a direct HTTPS Vault origin with a
+  certificate trusted by the client. The API, worker and operator/recovery
+  commands refuse redirects in production. Preserve the Transit key versions
+  and wrapped root.
 - Supply PostgreSQL `server.crt` and `server.key` with a certificate valid for
   hostname `db`; key ownership/permissions must satisfy the PostgreSQL image.
   Supply its CA file to API/worker. The runtime DSN uses `sslmode=verify-full`.
@@ -149,6 +152,11 @@ Configured, locally tested and operationally accepted states are distinct. SMTP
 accepted is not delivered; uncertain sends are not automatically replayed. The
 worker's local proof material is ephemeral encrypted custody, with ID-only jobs.
 Vault recovery excludes sessions/grants/tokens/approvals and operation results.
+
+The core profile refuses the legacy MCP Hub, including the public catalog and
+authenticated registry management. The MCP setting in the table controls the
+separate delegated protocol. The default vault installation leaves it and the
+run and dispatch switches off.
 
 Independent review, remote exact-revision CI, real Google/GitHub/SMTP, exact
 Codex/Hermes, disposable GitHub App, actual separate-host restrictions and

@@ -8,7 +8,7 @@ import (
 )
 
 // Production never executes user-selected commands in the vault API process.
-// Catalog and revocation/management reads remain available for migration.
+// Core release restrictions on legacy management are applied by the router.
 func localMCPExecutionGate(disabled bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		p := c.FullPath()
