@@ -50,7 +50,7 @@ func run() error {
 	}
 	key := cfg.MasterKey
 	if cfg.KeyProvider == "vault" {
-		provider, e := keyprovider.NewVaultProvider(nil, cfg.VaultAddr, cfg.VaultToken, cfg.VaultKeyName, cfg.VaultCiphertext)
+		provider, e := keyprovider.NewVaultProvider(cfg.VaultHTTPClient(), cfg.VaultAddr, cfg.VaultToken, cfg.VaultKeyName, cfg.VaultCiphertext)
 		if e != nil {
 			return e
 		}

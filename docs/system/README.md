@@ -7,8 +7,9 @@ project is `/mnt/data/company/apps/KeepSave`. Start with the
 [architecture views](../ARCHITECTURE_VIEWS.md) and [branding](../BRANDING.md).
 
 These chapters explain current code/contracts. **Implemented, locally tested and
-operationally accepted are different states.** The package stays 1.4.0-rc.1,
-unreleased/untagged. Owner-directed October 3 source publication did not complete
+operationally accepted are different states.** The October baseline package was
+`1.4.0-rc.1`. See the [changelog](../../CHANGELOG.md) for the current integration
+line. Owner-directed October 3 source publication did not complete
 independent reviews or deployment. The October 3 main/develop CI runs were checked
 failed on October 4; exact-revision green remote CI is still required.
 

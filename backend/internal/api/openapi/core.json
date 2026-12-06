@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "KeepSave core management API",
-    "version": "1.4.0-rc.1",
+    "version": "0.1.0",
     "description": "Management contract for the candidate vault and harness-neutral platform. Feature flags default off for new platform surfaces. Configuration, synthetic validation, real provider/client acceptance, independent reviews and release availability are separate."
   },
   "servers": [

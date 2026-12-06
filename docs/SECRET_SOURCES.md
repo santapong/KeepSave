@@ -44,6 +44,20 @@ startup rejects those selections. This is deferred expansion, not a prerequisite
 to claim Vault Transit exists. Kubernetes/ExternalSecrets patterns in older
 ADRs remain historical alternatives, not the chosen deployment.
 
+KeepSave encrypts vault values with per-project AES-256-GCM keys. The configured
+wrapping key protects those project keys. For the production reference, Vault
+Transit decrypts the wrapped master key over certificate-verified HTTPS, and a
+trusted KeepSave process holds the unwrapped key. Configure `VAULT_ADDR` as a
+direct HTTPS origin and point it at an endpoint that serves the Transit request
+without a redirect. Vault error responses contribute status codes to startup
+diagnostics. Their bodies can carry sensitive material and are discarded.
+
+Classify metadata separately from credential values. Project/environment names,
+secret keys and other descriptive fields can remain visible in database
+metadata. Template defaults are configuration and should contain placeholders.
+Authorized secret delivery exposes plaintext to the intended worker or runtime.
+Keep backup copies and wrapping material recoverable under separate controls.
+
 Supply private files with mode 0600 and storage directories with mode 0700,
 owned for the selected nonroot service identity. Follow the reference's actual
 mount/user permissions. Store only file paths/placeholders in commands and docs.

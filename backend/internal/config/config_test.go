@@ -2,7 +2,10 @@ package config
 
 import (
 	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -193,5 +196,70 @@ func TestLoad_KMSProviderSkipsEnvKey(t *testing.T) {
 	}
 	if cfg.MasterKey != nil {
 		t.Errorf("MasterKey should be nil for KMS provider, got %d bytes", len(cfg.MasterKey))
+	}
+}
+
+func TestLoadVaultOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name, env, address string
+		wantError          bool
+	}{
+		{"production HTTPS", "production", "https://vault.example.invalid:8200/", false},
+		{"production plaintext", "production", "http://vault.example.invalid:8200", true},
+		{"production missing host", "production", "https://", true},
+		{"production URL credentials", "production", "https://fixture@vault.example.invalid", true},
+		{"production path", "production", "https://vault.example.invalid/path", true},
+		{"production query", "production", "https://vault.example.invalid?fixture=1", true},
+		{"production fragment", "production", "https://vault.example.invalid#fixture", true},
+		{"development local client", "development", "http://127.0.0.1:8200", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setenv(t, map[string]string{
+				"DATABASE_URL": "postgres://u:p@db/k?sslmode=verify-full",
+				"JWT_SECRET":   strings.Repeat("x", 32), "CORS_ORIGINS": "https://app.example.invalid",
+				"KEEPSAVE_ENV": tc.env, "KEEPSAVE_KEY_PROVIDER": "vault", "VAULT_ADDR": tc.address,
+			})
+			cfg, err := Load()
+			if tc.wantError {
+				if err == nil || !strings.Contains(err.Error(), "VAULT_ADDR") {
+					t.Fatalf("expected VAULT_ADDR error, got %v", err)
+				}
+				return
+			}
+			if err != nil || cfg.VaultAddr != tc.address {
+				t.Fatalf("valid origin was rejected or modified: %v", err)
+			}
+		})
+	}
+}
+
+func TestProductionVaultClientVerifiesTLSAndRefusesRedirect(t *testing.T) {
+	var destinationCalls atomic.Int32
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		destinationCalls.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer destination.Close()
+	vault := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, destination.URL, http.StatusTemporaryRedirect)
+	}))
+	defer vault.Close()
+
+	client := (&Config{Env: "production"}).VaultHTTPClient()
+	if res, err := client.Get(vault.URL); err == nil {
+		res.Body.Close()
+		t.Fatal("production client accepted untrusted TLS certificate")
+	}
+	client.Transport = vault.Client().Transport // Trust only the fixture CA for the redirect check.
+	res, err := client.Get(vault.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusTemporaryRedirect || destinationCalls.Load() != 0 {
+		t.Fatal("production client followed the Vault redirect")
+	}
+	if (&Config{Env: "development"}).VaultHTTPClient().CheckRedirect != nil {
+		t.Fatal("development client must retain the default redirect behavior")
 	}
 }

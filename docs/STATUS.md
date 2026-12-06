@@ -25,7 +25,8 @@ create a release tag or deploy the full application.
 
 New capabilities default off. The current host's runner preflight fails because
 CPU control is not delegated. SQLite/MySQL tests establish bounded legacy behavior,
-not new platform parity. The app version remains `1.4.0-rc.1`, unreleased.
+not new platform parity. The October check covered candidate `1.4.0-rc.1`.
+The `0.1.0` integration line records its changes in the [changelog](../CHANGELOG.md).
 
 ## Remote CI is not green
 

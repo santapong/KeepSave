@@ -21,6 +21,7 @@ import { TracesTab } from '@/components/dashboard/TracesTab';
 import { MCPTab } from '@/components/dashboard/MCPTab';
 import { EventsTab } from '@/components/dashboard/EventsTab';
 import { PluginsTab } from '@/components/dashboard/PluginsTab';
+import { CapabilityGate, useCapabilities } from '@/hooks/useCapabilities';
 
 const TABS = [
   { key: '', label: 'Overview', icon: LayoutDashboard },
@@ -28,14 +29,15 @@ const TABS = [
   { key: 'agents', label: 'Agents', icon: Bot },
   { key: 'security', label: 'Security', icon: Shield },
   { key: 'traces', label: 'Traces', icon: Activity },
-  { key: 'mcp', label: 'MCP Hub', icon: Server },
+  { key: 'mcp', label: 'MCP Hub', icon: Server, feature: 'mcp_execution' },
   { key: 'events', label: 'Events', icon: Calendar },
-  { key: 'plugins', label: 'Plugins', icon: Puzzle },
+  { key: 'plugins', label: 'Plugins', icon: Puzzle, feature: 'plugin_execution' },
 ] as const;
 
 export function AdminDashboardPage() {
   const navigate = useNavigate();
   const location = useLocation();
+  const { enabled } = useCapabilities();
   const [timeRange, setTimeRange] = useState('24h');
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -59,7 +61,7 @@ export function AdminDashboardPage() {
 
       {/* Tab Navigation */}
       <div className="cz-tabs">
-        {TABS.map((tab) => {
+        {TABS.filter((tab) => !('feature' in tab) || enabled(tab.feature)).map((tab) => {
           const isActive = currentTab === tab.key;
           const Icon = tab.icon;
           return (
@@ -83,9 +85,9 @@ export function AdminDashboardPage() {
         <Route path="agents" element={<AgentsTab key={refreshKey} />} />
         <Route path="security" element={<SecurityTab key={refreshKey} />} />
         <Route path="traces" element={<TracesTab key={refreshKey} />} />
-        <Route path="mcp" element={<MCPTab key={refreshKey} />} />
+        <Route path="mcp" element={<CapabilityGate feature="mcp_execution"><MCPTab key={refreshKey} /></CapabilityGate>} />
         <Route path="events" element={<EventsTab key={refreshKey} />} />
-        <Route path="plugins" element={<PluginsTab key={refreshKey} />} />
+        <Route path="plugins" element={<CapabilityGate feature="plugin_execution"><PluginsTab key={refreshKey} /></CapabilityGate>} />
       </Routes>
     </Page>
   );

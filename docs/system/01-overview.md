@@ -6,8 +6,7 @@ KeepSave is a self-hosted credential vault and harness-neutral access platform f
 developer teams. The integrated source candidate contains reliable identity and
 vault services plus team lifecycle controls, delegated MCP/OAuth, portable review
 profiles, client-bound runs, a GitHub broker and a separate runner reference.
-**Source availability is not operational acceptance.** The package remains
-`1.4.0-rc.1`, unreleased and untagged; use the
+The October baseline package was `1.4.0-rc.1`. Use the
 [current acceptance ledger](../validation/2026-10-02-harness-neutral-platform/ACCEPTANCE.md)
 for executed checks and remaining gates.
 

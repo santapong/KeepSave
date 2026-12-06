@@ -15,9 +15,9 @@ Alpha, UAT and production. The current backend work focuses on a dependable
 core: sign-in, revocable human sessions, team workspaces, scoped credential
 access, immutable secret history and recoverable encrypted backups.
 
-This is the **unreleased `v1.4.0-rc.1` core candidate**; see its
-[candidate notes](docs/releases/v1.4.0-rc.1.md). Local implementation and synthetic
-verification do not establish production readiness. The
+The **`v0.1.0` integration line** focuses on the internal vault. The preceding
+[candidate notes](docs/releases/v1.4.0-rc.1.md) document the earlier core work.
+The [agent guide](AGENTS.md) records scope and verification expectations. The
 [acceptance ledger](docs/validation/2026-10-01-core-release/ACCEPTANCE.md) records
 what is verified, what is preserved for compatibility, and what remains gated.
 The repository also contains the **unreleased harness-neutral source candidate**,
@@ -134,10 +134,12 @@ profile; it does not establish journal/recovery parity. The versioned vault and
 durable jobs are **PostgreSQL-only** until parity is tested. Unsupported core history/recovery
 returns 503; authorized ciphertext corruption returns a safe 500.
 
-The restricted application profile refuses experimental AI, enterprise SSO,
-policy metadata, legacy OAuth issuance, event replay, plugin execution and
-webhook automation. Legacy API-host MCP execution and connector builds remain disabled. New delegated MCP and isolated tool access are opt-in local candidates.
-Their source and routes are retained for incremental migration.
+The core profile is focused on the vault, identity and workspace controls.
+It refuses the legacy MCP Hub catalog, management and execution routes, along
+with experimental AI, enterprise SSO, policy metadata, legacy OAuth issuance,
+event replay, plugin execution and webhook automation. Delegated MCP and
+isolated tool access are independent candidates that default off.
+The core server starts without legacy MCP Hub or experimental AI adapters.
 
 ## Architecture and next features
 

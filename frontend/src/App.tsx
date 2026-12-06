@@ -51,12 +51,17 @@ function RouteFallback() {
 export default function App() {
   useTheme();
   const auth = useAuth();
+  const toolConsent = <CapabilityProvider>
+    <CapabilityGate feature="mcp_delegation">
+      <MCPConsentPage authenticated={auth.authenticated} email={auth.user?.email} />
+    </CapabilityGate>
+  </CapabilityProvider>;
 
   if (!auth.authenticated) {
     return (
       <BrowserRouter>
         <Routes>
-          <Route path="/mcp/consent" element={<MCPConsentPage authenticated={false} email={auth.user?.email} />} />
+          <Route path="/mcp/consent" element={toolConsent} />
           <Route path="/identity/confirm" element={<IdentityConfirmPage />} />
           <Route path="/auth/recovery" element={<RecoveryPage />} />
           <Route path="/" element={<LandingPage />} />
@@ -73,7 +78,7 @@ export default function App() {
   return (
     <BrowserRouter>
       <Routes>
-        <Route path="/mcp/consent" element={<MCPConsentPage authenticated={auth.authenticated} email={auth.user?.email} />} />
+        <Route path="/mcp/consent" element={toolConsent} />
         <Route path="/login" element={<LoginPage onLogin={auth.login} />} />
         <Route path="/identity/confirm" element={<IdentityConfirmPage />} />
         <Route path="/auth/recovery" element={<RecoveryPage />} />

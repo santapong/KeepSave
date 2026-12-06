@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -105,10 +104,8 @@ func NewVaultProvider(client VaultHTTPClient, addr, token, keyName, ciphertext s
 
 func (p *VaultProvider) Name() string { return "vault" }
 
-// errVaultAuth marks a non-transient auth failure (401/403). It is never
-// retried — a bad token will not fix itself and retrying only delays the
-// (correct) fail-closed boot error.
-var errVaultAuth = errors.New("vault auth failure")
+// errVaultRejected marks a non-transient auth failure or refused redirect.
+var errVaultRejected = errors.New("vault request rejected")
 
 // GetMasterKey unwraps the master key from Vault Transit with a bounded
 // exponential backoff. Transient failures (transport error, 5xx, 429) are
@@ -130,8 +127,7 @@ func (p *VaultProvider) GetMasterKey(ctx context.Context) ([]byte, error) {
 		}
 		lastErr = err
 
-		// Non-transient auth failures are not worth retrying.
-		if errors.Is(err, errVaultAuth) {
+		if errors.Is(err, errVaultRejected) {
 			return nil, err
 		}
 		// No point sleeping after the final attempt or once the budget/context
@@ -150,8 +146,7 @@ func (p *VaultProvider) GetMasterKey(ctx context.Context) ([]byte, error) {
 	return nil, fmt.Errorf("vault unwrap failed after %d attempt(s): %w", p.retry.maxAttempts, lastErr)
 }
 
-// fetchOnce performs a single Transit decrypt round-trip. It classifies
-// 401/403 as errVaultAuth (non-transient) so the caller can stop retrying.
+// fetchOnce performs a single Transit decrypt round-trip.
 func (p *VaultProvider) fetchOnce(ctx context.Context) ([]byte, error) {
 	body, _ := json.Marshal(map[string]string{"ciphertext": p.ciphertext})
 	urlStr := fmt.Sprintf("%s/v1/transit/decrypt/%s", p.addr, p.keyName)
@@ -169,11 +164,12 @@ func (p *VaultProvider) fetchOnce(ctx context.Context) ([]byte, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return nil, fmt.Errorf("vault returned %d: %s: %w", resp.StatusCode, string(b), errVaultAuth)
+		// Startup errors can reach operator logs. Report only the status, as
+		// an upstream or proxy response can contain credential data.
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode/100 == 3 {
+			return nil, fmt.Errorf("vault returned status %d: %w", resp.StatusCode, errVaultRejected)
 		}
-		return nil, fmt.Errorf("vault returned %d: %s", resp.StatusCode, string(b))
+		return nil, fmt.Errorf("vault returned status %d", resp.StatusCode)
 	}
 
 	var decoded struct {
