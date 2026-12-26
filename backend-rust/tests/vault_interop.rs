@@ -19,7 +19,8 @@ fn random<const N: usize>() -> [u8; N] {
     bytes
 }
 
-// Sealing is confined to this test executable. Runtime code only opens data.
+// Only the test peer wraps synthetic data keys. Use the production sealing
+// path for the submitted value, then have KeepSave's Go package open it.
 fn seal(key: &[u8; 32], data: &[u8]) -> ([u8; 12], Vec<u8>) {
     let nonce = random();
     let key = LessSafeKey::new(UnboundKey::new(&aead::AES_256_GCM, key).unwrap());
@@ -34,9 +35,10 @@ fn seal(key: &[u8; 32], data: &[u8]) -> ([u8; 12], Vec<u8>) {
 }
 
 fn request(master: &[u8; 32], value: &[u8]) -> Zeroizing<Vec<u8>> {
-    let key = Zeroizing::new(random());
+    let key = Zeroizing::new(random::<32>());
     let (wn, wrapped) = seal(master, key.as_slice());
-    let (vn, sealed) = seal(&key, value);
+    let sealed = vault_crypto::seal_value(master, &wn, wrapped.clone(), value)
+        .expect("Rust could not seal the synthetic value");
     let audit = vault_crypto::audit_key(master);
     let mut frame = Zeroizing::new(Vec::with_capacity(152 + value.len()));
     for part in [
@@ -44,8 +46,8 @@ fn request(master: &[u8; 32], value: &[u8]) -> Zeroizing<Vec<u8>> {
         audit.as_slice(),
         &wn,
         &wrapped,
-        &vn,
-        &sealed,
+        &sealed.nonce,
+        sealed.ciphertext.as_slice(),
     ] {
         frame.extend_from_slice(part);
     }

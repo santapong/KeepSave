@@ -1,9 +1,10 @@
-//! Local PostgreSQL vault reads. Returning a value requires a
+//! Local PostgreSQL secret operations. Returning a value requires a
 //! committed audit event and local vault job for the same revision.
 mod authority;
 mod batch;
 mod events;
 mod resolve;
+mod writes;
 
 use axum::{
     Json, Router,
@@ -42,27 +43,38 @@ use authority::Principal;
 const HIDDEN: ApiError = ApiError::Legacy(StatusCode::NOT_FOUND, "secret not found");
 const MAX_READ_BYTES: usize = 4 << 20;
 
-pub(crate) fn routes(batch_reads: bool, historical_reads: bool) -> Router<AppState> {
+pub(crate) fn routes(
+    batch_reads: bool,
+    historical_reads: bool,
+    secret_writes: bool,
+) -> Router<AppState> {
+    let mut collection = get(list);
+    let mut individual = get(item);
+    let mut collection_slash = get(crate::canonical);
+    let mut item_slash = get(crate::canonical);
+    if secret_writes {
+        collection = collection.post(writes::create);
+        individual = individual.put(writes::update);
+        collection_slash = collection_slash.post(crate::canonical);
+        item_slash = item_slash.put(crate::canonical);
+    }
     let mut router = Router::new()
-        .route("/api/v1/projects/{id}/secrets", get(list))
-        .route("/api/v1/projects/{id}/secrets/", get(crate::canonical))
-        .route("/api/v1/projects/{id}/secrets/{secret}", get(item))
-        .route(
-            "/api/v1/projects/{id}/secrets/{secret}/",
-            get(crate::canonical),
-        );
+        .route("/api/v1/projects/{id}/secrets", collection)
+        .route("/api/v1/projects/{id}/secrets/", collection_slash)
+        .route("/api/v1/projects/{id}/secrets/{secret}", individual)
+        .route("/api/v1/projects/{id}/secrets/{secret}/", item_slash);
     if batch_reads {
         // The static batch POST shadows the ordinary GET by id in Axum.
         // Dispatch GET /batch as the same invalid id Gin would receive.
+        let mut route = get(batch::get_as_id).post(batch::read);
+        let mut slash = get(crate::canonical).post(crate::canonical);
+        if secret_writes {
+            route = route.put(writes::batch_as_id);
+            slash = slash.put(crate::canonical);
+        }
         router = router
-            .route(
-                "/api/v1/projects/{id}/secrets/batch",
-                get(batch::get_as_id).post(batch::read),
-            )
-            .route(
-                "/api/v1/projects/{id}/secrets/batch/",
-                get(crate::canonical).post(crate::canonical),
-            );
+            .route("/api/v1/projects/{id}/secrets/batch", route)
+            .route("/api/v1/projects/{id}/secrets/batch/", slash);
     }
     if historical_reads {
         router = router
@@ -84,6 +96,7 @@ pub(crate) struct Vault {
     master: Zeroizing<[u8; 32]>,
     audit_key: Zeroizing<[u8; 32]>,
     historical_reads: bool,
+    writer: Option<writes::Writer>,
 }
 
 impl Vault {
@@ -91,6 +104,7 @@ impl Vault {
         reader: &PgConnectOptions,
         zone: &str,
         historical_reads: bool,
+        writes_enabled: bool,
     ) -> Result<Self, &'static str> {
         let url = env::var("KEEPSAVE_RUST_SECRET_DATABASE_URL")
             .map_err(|_| "secret reads require a dedicated vault database URL")?;
@@ -105,8 +119,30 @@ impl Vault {
             "expected a private, owner-only 32-byte master key file",
         )?;
         let audit_key = vault_crypto::audit_key(&master);
+        let writer = if writes_enabled {
+            Some(writes::Writer::load(reader, &db, zone).await?)
+        } else {
+            None
+        };
+        let pool = Self::connect(db, zone).await?;
+        let vault = Self {
+            pool,
+            reader_login: reader.get_username().to_owned(),
+            master,
+            audit_key,
+            historical_reads,
+            writer,
+        };
+        if !vault.ready().await {
+            return Err("secret read privileges are invalid");
+        }
+        audit_chain::verify(&vault.pool, &vault.audit_key).await?;
+        Ok(vault)
+    }
+
+    async fn connect(db: PgConnectOptions, zone: &str) -> Result<PgPool, &'static str> {
         let zone = zone.to_owned();
-        let pool = PgPoolOptions::new()
+        PgPoolOptions::new()
             .max_connections(2)
             .acquire_timeout(Duration::from_secs(3))
             .after_connect(move |conn, _| {
@@ -127,19 +163,14 @@ impl Vault {
                 ("search_path", "pg_catalog"),
             ]))
             .await
-            .map_err(|_| "secret read database unavailable")?;
-        let vault = Self {
-            pool,
-            reader_login: reader.get_username().to_owned(),
-            master,
-            audit_key,
-            historical_reads,
-        };
-        if !vault.ready().await {
-            return Err("secret read privileges are invalid");
+            .map_err(|_| "vault database unavailable")
+    }
+
+    pub async fn writes_ready(&self) -> bool {
+        match &self.writer {
+            Some(w) => w.ready().await,
+            None => true,
         }
-        audit_chain::verify(&vault.pool, &vault.audit_key).await?;
-        Ok(vault)
     }
 
     pub async fn ready(&self) -> bool {
@@ -169,7 +200,20 @@ impl Vault {
              FROM keepsave_secret.current_values
              WHERE project_id=$1 AND secret_id=$2 AND revision=$3"
         };
-        events::record(tx, &self.audit_key, actor, entry).await?;
+        events::record(
+            tx,
+            &self.audit_key,
+            actor,
+            events::Event {
+                action: events::Action::Read,
+                project: entry.secret.project_id,
+                secret: entry.secret.id,
+                name: &entry.secret.key,
+                environment: &entry.environment,
+                revision: entry.secret.revision,
+            },
+        )
+        .await?;
         let s = &mut entry.secret;
         let (wrapped, key_nonce, cipher, nonce) =
             sqlx::query_as::<_, (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>(query)
@@ -199,7 +243,12 @@ impl Vault {
             Target::Historical(id, number) => (None, Some(*id), None, Some(*number)),
         };
         let mut tx = Project::begin(&self.pool).await?;
-        let current = caller.authorize(&mut tx, project, &target).await?;
+        let operation = match &target {
+            Target::Item(_) => authority::Operation::Item,
+            Target::Historical(..) => authority::Operation::History,
+            _ => authority::Operation::Collection,
+        };
+        let current = caller.authorize(&mut tx, project, operation).await?;
         if let Some(env) = environment {
             if current.expired()
                 || current
@@ -241,7 +290,7 @@ impl Vault {
         .await
         .map_err(|_| ApiError::Internal)?;
         if id.is_some() && rows.is_empty() {
-            return Err(target.not_found());
+            return Err(operation.not_found());
         }
         let mut secrets = Vec::new();
         let mut size = 0;
@@ -262,7 +311,7 @@ impl Vault {
                 || original_names.is_some_and(|s| !read_allowed(&s.scopes, &key))
             {
                 if id.is_some() {
-                    return Err(target.denied());
+                    return Err(operation.denied());
                 }
                 continue;
             }
@@ -286,7 +335,7 @@ impl Vault {
                 .await
             {
                 return Err(if matches!(e, ApiError::NotFound) {
-                    target.not_found()
+                    operation.not_found()
                 } else {
                     e
                 });
@@ -445,22 +494,6 @@ enum Target {
     Batch(String, Vec<String>),
     Item(Uuid),
     Historical(Uuid, i64),
-}
-
-impl Target {
-    fn denied(&self) -> ApiError {
-        match self {
-            Self::Item(_) => HIDDEN,
-            _ => ApiError::Forbidden,
-        }
-    }
-
-    fn not_found(&self) -> ApiError {
-        match self {
-            Self::Item(_) => HIDDEN,
-            _ => ApiError::NotFound,
-        }
-    }
 }
 
 async fn admit(

@@ -132,10 +132,10 @@ The project Vite switch sends only the selected credential to the configured loo
 
 | STRIDE threat | Local control and evidence |
 | --- | --- |
-| Spoofing and elevation of privilege | Verify the selected credential and recheck current authority after the wait in `backend-rust/src/project_metadata.rs:74` and `backend-rust/src/project_access/key.rs:65`. Robot changes membership, sessions and key grants while both readers are blocked. |
+| Spoofing and elevation of privilege | Verify the selected credential and recheck current authority after the wait in `backend-rust/src/project_metadata.rs:74` and `backend-rust/src/project_access/key.rs:69`. Robot changes membership, sessions and key grants while both readers are blocked. |
 | Tampering and repudiation | The reader lacks mutation grants. `backend-rust/sql/check-project-metadata.sql:1` checks effective privileges. Robot compares the audit head and event counts around reads. Reading metadata is not an audited mutation. |
-| Information disclosure | Limit key lookup to the presented digest in `backend-rust/sql/project-metadata-grants.sql:17` and revision output to the fields in `backend-rust/src/project_metadata.rs:134`. Verify the selected credential and trusted local origin at `frontend/vite.config.ts:88`. |
-| Denial of service | The per-peer limiter, bounded body inspection at `backend-rust/src/project_access/key.rs:190` and transaction timeouts at `backend-rust/src/project_access.rs:71` limit work. The exclusive project lock still serializes competing readers. |
+| Information disclosure | Limit key lookup to the presented digest in `backend-rust/sql/project-metadata-grants.sql:17` and revision output to the fields in `backend-rust/src/project_metadata.rs:134`. Verify the selected credential and trusted local origin at `frontend/vite.config.ts:114`. |
+| Denial of service | The per-peer limiter, bounded body inspection at `backend-rust/src/project_access/key.rs:213` and transaction timeouts at `backend-rust/src/project_access.rs:71` limit work. The exclusive project lock still serializes competing readers. |
 
 ## Rust current secret reads (local opt-in)
 
@@ -143,11 +143,11 @@ KeepSave #225 widens the local trust boundary. With the current-value switch ena
 
 | STRIDE threat | Design and required check |
 | --- | --- |
-| Spoofing and privilege elevation | Enforce current session, role, API key or leased-agent authority under ordered locks. Compare denied, revoked and narrowed grants before any secret is returned. See `backend-rust/src/secret_reads/authority.rs:101`. |
-| Tampering | Use the existing AES-256-GCM envelopes, the revision's own wrapped key and the matching project. Reject invalid envelopes. Test both language directions on synthetic data before implementing HTTP reads. See `backend-rust/src/vault_crypto.rs:26`. |
-| Repudiation | Each admitted value requires its own atomic audit-chain and outbox event. Check rollback on failure and verify the chain with Go after Rust commits. See `backend-rust/src/secret_reads/events.rs:6`. |
+| Spoofing and privilege elevation | Enforce current session, role, API key or leased-agent authority under ordered locks. Compare denied, revoked and narrowed grants before any secret is returned. See `backend-rust/src/secrets/authority.rs:125`. |
+| Tampering | Use the existing AES-256-GCM envelopes, the revision's own wrapped key and the matching project. Reject invalid envelopes. Test both language directions on synthetic data before implementing HTTP reads. See `backend-rust/src/vault_crypto.rs:38`. |
+| Repudiation | Each admitted value requires its own atomic audit-chain and outbox event. Check rollback on failure and verify the chain with Go after Rust commits. See `backend-rust/src/secrets/events.rs:26`. |
 | Disclosure | Keep values out of errors, logs, caches, redirects and test reports. Restrict private key files. Clear decrypted buffers on drop where possible. A delivered response and runtime copies cannot be recalled or guaranteed erased. See `backend-rust/sql/secret-read-grants.sql:68`. |
-| Denial of service | Bound transaction waits, the raw collection size and reference expansion. A busy reader can hold the project or audit lock. Keep ingress local. See `backend-rust/src/secret_reads/resolve.rs:78`. |
+| Denial of service | Bound transaction waits, the raw collection size and reference expansion. A busy reader can hold the project or audit lock. Keep ingress local. See `backend-rust/src/secrets/resolve.rs:78`. |
 
 ## Rust batch and historical reads (local opt-ins)
 
@@ -155,10 +155,21 @@ KeepSave #226 extends the trusted value service in two independent steps. The ba
 
 | STRIDE threat | Control and required evidence |
 | --- | --- |
-| Spoofing and elevation | Require editor or stronger and current scoped authority. Leased agents may read a batch within scope. They cannot retrieve historical values. Test initial denials and access changes during waits. See `backend-rust/src/secret_reads/authority.rs:101`. |
+| Spoofing and elevation | Require editor or stronger and current scoped authority. Leased agents may read a batch within scope. They cannot retrieve historical values. Test initial denials and access changes during waits. See `backend-rust/src/secrets/authority.rs:125`. |
 | Information disclosure | Collapse hidden names into missing keys. Read a historical revision only for a live secret in the authenticated project. Check tombstones, other tenants, limited keys and revoked grants. Keep names and values out of request diagnostics. See `backend-rust/sql/historical-read-grants.sql:4`. |
-| Tampering and repudiation | Authenticate both encryption layers with the revision's own key. Record the requested revision, including after rotation. Verify rollback on a failed read or failed event and Go's chain check at restart. See `backend-rust/src/secret_reads.rs:154`. |
-| Denial of service | Bound batch input, key count and encoded result including missing names. Deduplicate before reading. The development proxy must never replay an audited request or follow an upstream redirect. See `backend-rust/src/secret_reads.rs:421`. |
+| Tampering and repudiation | Authenticate both encryption layers with the revision's own key. Record the requested revision, including after rotation. Verify rollback on a failed read or failed event and Go's chain check at restart. See `backend-rust/src/secrets.rs:185`. |
+| Denial of service | Bound batch input, key count and encoded result including missing names. Deduplicate before reading. The development proxy must never replay an audited request or follow an upstream redirect. See `backend-rust/src/secrets.rs:470`. |
+
+## Rust secret creation and updates (local opt-in)
+
+KeepSave #227 adds a dedicated login for POST and PUT. The Rust process already holds the master key in the value profile. With secret writes enabled it can also create encrypted rows, change current values and append revisions. Isolate this process and its loopback port like the Go vault. No other profile should acquire mutation rights.
+
+| Threat | Required controls and tests |
+| --- | --- |
+| Spoofing and privilege elevation | Recheck the tracked human session or write key after locking current project authority. Require editor or stronger and enforce actual environment and name. Deny agents, read-only keys and cross-project writes. See `backend-rust/src/secrets/authority.rs:125`. |
+| Tampering and races | Use Go's existing envelope format, current data key and a fresh random nonce per write. Serialize the revision check and append. Verify Go can decrypt Rust writes after rotation, that previous journal rows remain unchanged and that a stale writer cannot win. See `backend-rust/src/vault_crypto.rs:56`. |
+| Repudiation | Commit the current row, immutable revision, chained action and local job atomically. Test injected failures, partial writes and Go verification at restart. See `backend-rust/sql/secret-write-grants.sql:52`. |
+| Disclosure and denial of service | Bound input before taking locks. Do not log bodies, values or private material. Return only the normal committed projection. Disable redirects, automatic replay and fallback for requests that may have committed. See `backend-rust/src/secrets/writes/input.rs:13`. |
 
 ## Rust session revocation and logout (local opt-in)
 

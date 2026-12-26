@@ -1,6 +1,6 @@
 # KeepSave API in Rust
 
-The local Axum process serves public routes plus opt-in authenticated reads and session revocation. Go owns login, token issuance and schema migrations. Both services use the same PostgreSQL state.
+The local Axum process serves public routes plus opt-in authenticated reads, session revocation, secret creation and secret updates. Go owns login, token issuance and schema migrations. Both services use the same PostgreSQL state.
 
 | Method and path | Behavior |
 | --- | --- |
@@ -62,7 +62,7 @@ This local PostgreSQL profile is **off by default**. It gives the Rust process a
 | GET /api/v1/projects/{id}/secrets?environment=alpha | The authorized current entries in database key order, under `secrets`. A missing environment is a 400. No matching keys gives an empty array. |
 | GET /api/v1/projects/{id}/secrets/{secretId} | The current entry under `secret`. A deleted, missing or hidden entry gives a 404. |
 
-These routes require a personal owner or an active organization editor, promoter or admin. A nonempty X-API-Key takes priority over a Bearer token. Human sessions, scoped API keys and active leased agent tokens must pass the Go admission checks. The [value authorization code](src/secret_reads/authority.rs) rechecks current authority under project locks. It checks the deadline again for each row. A key must match the actual secret name and environment. A lease also needs its recorded issuance, current parent and valid scope.
+These routes require a personal owner or an active organization editor, promoter or admin. A nonempty X-API-Key takes priority over a Bearer token. Human sessions, scoped API keys and active leased agent tokens must pass the Go admission checks. The [value authorization code](src/secrets/authority.rs) rechecks current authority under project locks. It checks the deadline again for each row. A key must match the actual secret name and environment. A lease also needs its recorded issuance, current parent and valid scope.
 
 For each admitted value, Rust appends a chained `secret.read` audit record and a local `vault.event` job, then opens the current revision using its own wrapped key. A failed event, decryption or raw list size check rolls back the complete transaction. Only committed reads reach the client. Responses use `Cache-Control: no-store`. A retry can create another read event.
 
@@ -93,13 +93,13 @@ KEEPSAVE_RUST_SECRET_PROXY=1 KEEPSAVE_RUST_PUBLIC_PORT=18080 \
 KEEPSAVE_API_PROXY=http://127.0.0.1:8080 npm run dev -- --host 127.0.0.1
 ```
 
-The independent Vite switch selects only the two canonical body-free GETs. It forwards the selected credential, a supported environment and the list resolution option. It refuses redirects and never retries an audited read against Go. Enable `KEEPSAVE_RUST_PROJECT_PROXY=1` separately for detail and history metadata. The independent batch and historical routes are described below. Go retains login, restore and vault mutations.
+The independent Vite switch selects only the two canonical body-free GETs. It forwards the selected credential, a supported environment and the list resolution option. It refuses redirects and never retries an audited read against Go. Enable `KEEPSAVE_RUST_PROJECT_PROXY=1` separately for detail and history metadata. The independent batch and historical routes are described below. Go retains login, restore, delete, rotation, recovery and promotion. Creation and updates have a separate switch below.
 
 To roll back, unset `KEEPSAVE_RUST_SECRET_PROXY` and restart Vite against Go. Drain Rust and restart it without `KEEPSAVE_RUST_SECRET_READS`, its master-key file setting and its dedicated vault connection. Verify Go startup against the committed audit chain and read a known synthetic entry. No data rewrite is required. Existing audit events and jobs must remain intact.
 
 ## Batch and historical secret values
 
-These are independent extensions to the [current-value profile](#current-secret-values). Both are disabled by default. Each requires `KEEPSAVE_RUST_SECRET_READS=1` and its prerequisites. Go continues to own vault changes, including restore.
+These are independent extensions to the [current-value profile](#current-secret-values). Both are disabled by default. Each requires `KEEPSAVE_RUST_SECRET_READS=1` and its prerequisites. Go continues to own restore, deletion and rotation. The write profile below controls creation and updates.
 
 | Route | Rust server switch | Vite development switch |
 | --- | --- | --- |
@@ -108,7 +108,7 @@ These are independent extensions to the [current-value profile](#current-secret-
 
 ### Batch behavior
 
-The [batch handler](src/secret_reads/batch.rs) accepts a JSON object with an environment and 1–100 names, counted before deduplication. Use UTF-8 JSON with unique field names, up to 1 MiB. A name must be 1–255 bytes and contain no whitespace, control characters or equals sign. For example, a client might request
+The [batch handler](src/secrets/batch.rs) accepts a JSON object with an environment and 1–100 names, counted before deduplication. Use UTF-8 JSON with unique field names, up to 1 MiB. A name must be 1–255 bytes and contain no whitespace, control characters or equals sign. For example, a client might request
 
 ```json
 {"environment":"alpha","keys":["DB_HOST","DB_PORT","DB_HOST"]}
@@ -149,6 +149,42 @@ REVOKE EXECUTE ON FUNCTION keepsave_secret.read_revision(uuid,uuid,bigint) FROM 
 ```
 
 To re-enable history, use `GRANT EXECUTE` on the same function to the dedicated login and enable the matching server flag before bringing it back online. Verify readiness and Go's audit-chain check. Keep the original read receipts.
+
+## Secret creation and updates
+
+The internal-vault candidate adds two opt-in writes. The [handlers](src/secrets/writes.rs) use the same local wrapped keys, encryption format, revision journal and audit head as Go. The [candidate notes](../docs/releases/rust-secret-writes-0.1.0.md) describe the review boundary.
+
+| Operation | Contract |
+| --- | --- |
+| `POST /api/v1/projects/{id}/secrets` | Supply a key, a nonempty value and `alpha`, `uat` or `prod`. Success returns 201 and revision 1. |
+| `PUT /api/v1/projects/{id}/secrets/{secretId}` | Supply the new value and preferably the positive integer `expected_revision`. Success returns 200 with the next revision. |
+
+Both responses contain the committed `secret` projection, including the submitted value, and use `Cache-Control: no-store`. Keep values out of URLs, shell history, screenshots and logs. Use valid UTF-8 JSON up to 1 MiB. New names have a 255-byte limit and cannot contain whitespace, control characters or `=`. Updating an existing enrolled name does not rename it or apply a new byte limit retroactively.
+
+Use a tracked human session or a write-scoped API key. A nonempty X-API-Key takes precedence over Bearer. The owner of a personal project or an organization editor, promoter or administrator must still have authority when project locks are acquired. A write-only key can submit a permitted value without gaining read access. An agent token cannot write.
+
+### Enable the writer
+
+1. Complete the [current-value setup](#current-secret-values). Only the local raw-key test profile is qualified here. Real custody through a production provider is a separate acceptance step.
+2. On a disposable database with the Go migrations already applied, have the schema owner create a separate non-owner login with CONNECT. Never reuse the reader, value-reader or session-writer login. Ensure only trusted owners can create objects in the public schema. Apply the [mutation grants](sql/secret-write-grants.sql) once. For example, with the intended database selected in psql, run `psql -X -v ON_ERROR_STOP=1 -v writer=secret_mutator -f sql/secret-write-grants.sql` from this directory.
+3. Keep the existing authenticated-read, project-metadata and secret-read configuration. Set `KEEPSAVE_RUST_SECRET_WRITES=1` and supply `KEEPSAVE_RUST_SECRET_WRITER_DATABASE_URL` privately for the dedicated login on the same local database. This opens up to two more connections. No additional wrapping or signing key is needed.
+4. Check `/readyz` and perform one synthetic create and update. Missing or excessive grants prevent startup. A later mismatch makes readiness unavailable. A compromised writer can access wrapped project keys, append restricted records and advance the audit head. Treat it as a trusted control-plane identity.
+5. For the development UI, run the following from `frontend` with the same-origin API base and an operator-controlled loopback port.
+
+```sh
+KEEPSAVE_RUST_SECRET_WRITE_PROXY=1 KEEPSAVE_RUST_PUBLIC_PORT=18080 \
+KEEPSAVE_API_PROXY=http://127.0.0.1:8080 npm run dev -- --host 127.0.0.1
+```
+
+The proxy only routes a canonical collection POST or item PUT for this switch. It requires an unencoded JSON request with one Content-Length between 1 and 1,048,576 bytes. Reads, login, delete, batch and restore keep their own routing. The static frontend bundle requires a separately configured same-origin API gateway.
+
+### Commit, conflict and rollback
+
+The project barrier precedes a fresh revision check. Inside the transaction Rust appends a `secret.created` or `secret.updated` audit link and a local `vault.event` job. It unwraps the active project data key and seals the submitted value with a fresh 12-byte random nonce. An owner-installed function checks the key, actor, project, current revision and both receipts in the same transaction. It updates the current row and appends the matching encrypted revision. The old rows remain immutable. A failed write rolls back all four effects.
+
+When `expected_revision` is stale, the response is 409 `CONFLICT`. Cancel the stale edit, reload, compare the current revision and make a deliberate new edit. Omitting the revision or supplying null keeps Go's unconditional-update behavior for older clients. A duplicate creation currently returns Go's 500 `INTERNAL` response. It does not create an extra revision. Do not retry a failed or disconnected save automatically. Verify the latest revision and audit trail first.
+
+For rollback, remove the write proxy switch and drain the Rust writer. Restart Rust without `KEEPSAVE_RUST_SECRET_WRITES` or the dedicated writer connection. Keep the read profiles if desired. Have Go verify the audit chain and prior revisions before routing further writes to Go. Retain all wrapped keys, committed jobs and revisions. The role can remain offline until a trusted database operator removes its access. No data conversion is needed.
 
 ## Session revocation and logout
 
@@ -253,16 +289,18 @@ Run these checks from `backend-rust` in a disposable build environment with Go 1
 )
 ```
 
-The [cross-language tests](tests/vault_interop.rs) have Go open a Rust-produced envelope, check the audit subkey, encrypt the bytes again under a fresh Go data key and send that envelope to the [Rust reader](src/vault_crypto.rs). Both layers use the existing AES-256-GCM format with a 12-byte nonce, a 16-byte suffix tag and empty associated data. The suite checks empty, Unicode, binary and large inputs, retained envelopes, incorrect keys and damaged input. Stop on any failure. The runtime only opens envelopes.
+The [cross-language tests](tests/vault_interop.rs) have Go open a Rust-produced envelope, check the audit subkey, encrypt the bytes again under a fresh Go data key and send that envelope to the [Rust reader](src/vault_crypto.rs). Both layers use the existing AES-256-GCM format with a 12-byte nonce, a 16-byte suffix tag and empty associated data. The suite checks empty, Unicode, binary and large inputs, retained envelopes, incorrect keys and damaged input. Stop on any failure. With writes enabled, the runtime uses this same sealing path on submitted values. Only Go creates and rotates project data keys.
 
 ## Compare authenticated reads and writes with Go
 
-Build the reference server from the same checkout. Supply PG_BIN, KEEPSAVE_RUST_TEST_BINARY and your Robot Python as in the public suite. Set KEEPSAVE_GO_TEST_BINARY to the **absolute** path of the built Go server. On Linux, the differential suite runs as a non-root user inside a network namespace containing only loopback, since the reference Go server binds all interfaces. For example, from the repository root with an executable build directory:
+Build the reference server from the same checkout. Supply PG_BIN, KEEPSAVE_RUST_TEST_BINARY and your Robot Python as in the public suite. The write suite also uses the Go crypto peer to seed an encrypted legacy name. Build it beside the Go server and retain it until Robot exits. Set KEEPSAVE_GO_TEST_BINARY to the **absolute** path of the built Go server. On Linux, the differential suite runs as a non-root user inside a network namespace containing only loopback, since the reference Go server binds all interfaces. For example, from the repository root with an executable build directory:
 
 ```sh
+export KEEPSAVE_GO_CRYPTO_REFERENCE="$(dirname "$KEEPSAVE_GO_TEST_BINARY")/keepsave-go-crypto"
+(cd backend-rust/tests/go-interop && CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$KEEPSAVE_GO_CRYPTO_REFERENCE" .)
 (cd backend && CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$KEEPSAVE_GO_TEST_BINARY" ./cmd/server)
 unshare --user --map-current-user --net --keep-caps sh -ec \
-  'ip link set lo up; exec python3 -m robot --outputdir "$1" backend-rust/tests/auth_parity.robot backend-rust/tests/revocation_parity.robot backend-rust/tests/metadata_parity.robot backend-rust/tests/secret_read_parity.robot backend-rust/tests/batch_history_parity.robot' \
+  'ip link set lo up; exec python3 -m robot --outputdir "$1" backend-rust/tests/auth_parity.robot backend-rust/tests/revocation_parity.robot backend-rust/tests/metadata_parity.robot backend-rust/tests/secret_read_parity.robot backend-rust/tests/batch_history_parity.robot backend-rust/tests/secret_write_parity.robot' \
   parity "$REPORT_DIR"
 ```
 
@@ -275,6 +313,8 @@ The [metadata suite](tests/metadata_parity.robot) uses the same Go-migrated data
 The [current secret read suite](tests/secret_read_parity.robot) clones the seeded database before comparison, including rotation, deleted entries and a deliberately invalid synthetic revision. It compares status, parsed JSON, chain links, audit details and queued job payloads. Error checks include failed final-row inserts, expired credentials during an audit wait, inaccessible references and database loss. Concurrent Go and Rust lists share one database and are checked against serial Go reads. The suite restarts Go on the Rust database to verify the final chain. Reports contain counts and outcomes. Keep raw request bodies, key files and values out of diagnostic output.
 
 The [batch and historical suite](tests/batch_history_parity.robot) extends the same isolated fixtures. It verifies both switches separately and together, then compares status, complete parsed JSON, the audit chain and outbox jobs. It covers the 100-key and 4 MiB limits, pre-rotation reads, hidden or deleted entries, credential changes during lock waits, and rollback when decryption or event insertion fails. The suite restores ordinary current-read grants and verifies Go accepts the chain at restart.
+
+The [write suite](tests/secret_write_parity.robot) exercises independent Go and Rust writers on matching clones, then makes them operate on one vault. It compares application fields, status, immutable revisions, ciphertext/nonce consistency and audit and outbox effects. It verifies generated IDs and times against each database and independently recomputes the expected audit hash. It also checks cross-decryption, key rotation, stale updates, same-revision races and failure recovery. Compare the two actual database states rather than expecting identical ciphertext.
 
 ## Public milestone on 3 December 2026
 

@@ -1,7 +1,8 @@
-//! Read the existing Go AES-256-GCM envelope. Both layers use a separate
+//! Use the existing Go AES-256-GCM envelope. Both layers use a separate
 //! 12-byte nonce, ciphertext with its suffix tag, and empty associated data.
 use hmac::{Hmac, Mac};
 use ring::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
+use ring::rand::{SecureRandom, SystemRandom};
 use sha2::Sha256;
 use zeroize::Zeroizing;
 
@@ -23,6 +24,17 @@ fn open(key: &[u8], nonce: &[u8], ciphertext: Vec<u8>) -> Option<Zeroizing<Vec<u
     Some(buffer)
 }
 
+fn open_dek(
+    master: &[u8; 32],
+    key_nonce: &[u8],
+    wrapped_key: Vec<u8>,
+) -> Option<Zeroizing<Vec<u8>>> {
+    if wrapped_key.len() != 32 + aead::AES_256_GCM.tag_len() {
+        return None;
+    }
+    open(master, key_nonce, wrapped_key)
+}
+
 pub(crate) fn open_value(
     master: &[u8; 32],
     key_nonce: &[u8],
@@ -30,9 +42,36 @@ pub(crate) fn open_value(
     value_nonce: &[u8],
     ciphertext: Vec<u8>,
 ) -> Option<Zeroizing<Vec<u8>>> {
-    if wrapped_key.len() != 32 + aead::AES_256_GCM.tag_len() {
-        return None;
-    }
-    let dek = open(master, key_nonce, wrapped_key)?;
+    let dek = open_dek(master, key_nonce, wrapped_key)?;
     open(&dek, value_nonce, ciphertext)
+}
+
+pub(crate) struct SealedValue {
+    pub nonce: [u8; 12],
+    pub ciphertext: Zeroizing<Vec<u8>>,
+}
+
+// The rotation service in Go owns the data key. Seal only with the key
+// selected for this project while its authority lock is held.
+pub(crate) fn seal_value(
+    master: &[u8; 32],
+    key_nonce: &[u8],
+    wrapped_key: Vec<u8>,
+    value: &[u8],
+) -> Option<SealedValue> {
+    let dek = open_dek(master, key_nonce, wrapped_key)?;
+    let key = LessSafeKey::new(UnboundKey::new(&aead::AES_256_GCM, &dek).ok()?);
+    let mut nonce = [0; 12];
+    SystemRandom::new().fill(&mut nonce).ok()?;
+    let mut ciphertext = Zeroizing::new(Vec::with_capacity(
+        value.len() + aead::AES_256_GCM.tag_len(),
+    ));
+    ciphertext.extend_from_slice(value);
+    key.seal_in_place_append_tag(
+        Nonce::assume_unique_for_key(nonce),
+        Aad::empty(),
+        &mut *ciphertext,
+    )
+    .ok()?;
+    Some(SealedValue { nonce, ciphertext })
 }

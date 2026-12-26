@@ -58,9 +58,17 @@ pub(crate) fn lease_keys_allowed(scopes: &[String], keys: &[String]) -> bool {
 }
 
 pub(crate) fn read_allowed(scopes: &[String], key: &str) -> bool {
+    allows(scopes, "read", key)
+}
+
+pub(crate) fn write_allowed(scopes: &[String], key: &str) -> bool {
+    allows(scopes, "write", key)
+}
+
+fn allows(scopes: &[String], required: &str, key: &str) -> bool {
     scopes.iter().any(|scope| {
         let (action, pattern) = scope.split_once(':').unwrap_or((scope, ""));
-        action == "read" && matches_key(pattern, key)
+        action == required && matches_key(pattern, key)
     })
 }
 

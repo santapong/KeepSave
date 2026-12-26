@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 15
     env:
       CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_RELEASE_STRIP: symbols
     defaults:
       run:
         working-directory: backend-rust
@@ -37,7 +38,7 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
-          cargo build --locked
+          cargo build --release --locked
       - uses: actions/setup-go@3041bf56c941b39c61721a86cd11f3bb1338122a # v5.2.0
         with:
           go-version: '1.27.3'
@@ -58,7 +59,7 @@ jobs:
           test -x "$PG_BIN/initdb"
           python3 -m venv "$RUNNER_TEMP/robot-venv"
           "$RUNNER_TEMP/robot-venv/bin/pip" install robotframework==7.4.2
-          export KEEPSAVE_RUST_TEST_BINARY="$PWD/target/debug/keepsave-public-api"
+          export KEEPSAVE_RUST_TEST_BINARY="$PWD/target/release/keepsave-public-api"
           "$RUNNER_TEMP/robot-venv/bin/python" -m robot --outputdir "$RUNNER_TEMP/robot-report" tests/acceptance.robot
       - name: Compare Go and Rust protected routes on private loopback
         run: |
@@ -67,10 +68,11 @@ jobs:
             ip link set lo up
             exec setpriv --reuid="$1" --regid="$2" --clear-groups env HOME="$3" \
               KEEPSAVE_PARITY_TIMEZONE="$5" PG_BIN=/usr/lib/postgresql/16/bin KEEPSAVE_GO_TEST_BINARY="$4/keepsave-go" \
-              KEEPSAVE_RUST_TEST_BINARY="$PWD/target/debug/keepsave-public-api" \
+              KEEPSAVE_RUST_TEST_BINARY="$PWD/target/release/keepsave-public-api" \
+              KEEPSAVE_GO_CRYPTO_REFERENCE="$4/go-crypto" \
               "$4/robot-venv/bin/python" -m robot --outputdir "$4/auth-parity-report/$5" \
                 tests/auth_parity.robot tests/revocation_parity.robot tests/metadata_parity.robot tests/secret_read_parity.robot \
-                tests/batch_history_parity.robot
+                tests/batch_history_parity.robot tests/secret_write_parity.robot
           ' sh "$(id -u)" "$(id -g)" "$HOME" "$RUNNER_TEMP" "$zone"
           done
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af

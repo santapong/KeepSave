@@ -5,12 +5,36 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::Target;
+use super::HIDDEN;
 use crate::{
     agent_status::lease_keys_allowed,
     project_access::{ApiKey, Project, ReadScope, Tx},
     session_auth::{Agent, ApiError, Human, Identity, identity},
 };
+
+#[derive(Clone, Copy)]
+pub(super) enum Operation {
+    Collection,
+    Item,
+    History,
+    Write,
+}
+
+impl Operation {
+    pub fn denied(&self) -> ApiError {
+        match self {
+            Self::Item => HIDDEN,
+            _ => ApiError::Forbidden,
+        }
+    }
+
+    pub fn not_found(&self) -> ApiError {
+        match self {
+            Self::Item => HIDDEN,
+            _ => ApiError::NotFound,
+        }
+    }
+}
 
 pub(super) enum Agents {
     Allowed,
@@ -102,13 +126,18 @@ impl Principal {
         &self,
         tx: &mut Tx,
         project: &Project,
-        target: &Target,
+        target: Operation,
     ) -> Result<Grant, ApiError> {
+        if matches!(target, Operation::Write | Operation::History)
+            && matches!(self, Self::Agent(..))
+        {
+            return Err(ApiError::AgentForbidden);
+        }
         let denied = target.denied();
         // Go wraps a failed authority lookup for a historical value as a
         // policy denial. Collection requests propagate a missing row.
         let missing = match target {
-            Target::Historical(..) => denied,
+            Operation::History | Operation::Write => denied,
             _ => target.not_found(),
         };
         let (session, key) = match self {
@@ -230,7 +259,7 @@ impl Principal {
                     return Err(denied);
                 }
                 if !valid || !lease_keys_allowed(&scopes, &keys) {
-                    return Err(if matches!(target, Target::Item(_)) {
+                    return Err(if matches!(target, Operation::Item) {
                         denied
                     } else {
                         ApiError::Internal

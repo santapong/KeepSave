@@ -1,5 +1,7 @@
 # KeepSave implementation and acceptance status
 
+**26 December 2026 · Rust feature branch.** The [internal vault write candidate](releases/rust-secret-writes-0.1.0.md) is based on the 0.1.0 integration line at `4115de3`. Local acceptance and review of the feature branch are separate from integration, a public release tag and production deployment.
+
 Checked **25 October 2026**. The scoped [landing frontend release](releases/landing-v2026.10.25.md)
 is separate from the unreleased application. The dated backend evidence below
 remains historical; no new backend qualification is inferred. The landing

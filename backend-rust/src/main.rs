@@ -6,7 +6,7 @@ mod local_writer;
 mod metadata;
 mod project_access;
 mod project_metadata;
-mod secret_reads;
+mod secrets;
 mod session_auth;
 mod session_writer;
 mod vault_crypto;
@@ -33,7 +33,7 @@ struct AppState {
     embed_limit: Arc<embed::PeerLimiter>,
     writer: Option<Arc<session_writer::SessionWriter>>,
     project_metadata: bool,
-    vault: Option<Arc<secret_reads::Vault>>,
+    vault: Option<Arc<secrets::Vault>>,
 }
 
 fn health(state: &AppState, ready: bool) -> serde_json::Value {
@@ -68,11 +68,15 @@ async fn readiness(
             Some(vault) => vault.ready().await,
             None => true,
         };
-        Some((writer_ready, metadata_ready, vault_ready))
+        let mutations_ready = match &state.vault {
+            Some(vault) => vault.writes_ready().await,
+            None => true,
+        };
+        Some((writer_ready, metadata_ready, vault_ready, mutations_ready))
     };
     match tokio::time::timeout(Duration::from_secs(2), check).await {
-        Ok(Some((true, true, true))) => (StatusCode::OK, Json(health(&state, true))),
-        Ok(Some((writer_ready, metadata_ready, vault_ready))) => {
+        Ok(Some((true, true, true, true))) => (StatusCode::OK, Json(health(&state, true))),
+        Ok(Some((writer_ready, metadata_ready, vault_ready, mutations_ready))) => {
             let mut status = json!({"status":"unavailable", "database":"connected"});
             if !writer_ready {
                 status["session_revocation"] = "unavailable".into();
@@ -82,6 +86,9 @@ async fn readiness(
             }
             if !vault_ready {
                 status["secret_reads"] = "unavailable".into();
+            }
+            if !mutations_ready {
+                status["secret_writes"] = "unavailable".into();
             }
             (StatusCode::SERVICE_UNAVAILABLE, Json(status))
         }
@@ -162,6 +169,10 @@ async fn run() -> Result<(), &'static str> {
     if (batch_reads || historical_reads) && !secret_reads {
         return Err("batch and historical reads require secret reads");
     }
+    let secret_writes = feature("KEEPSAVE_RUST_SECRET_WRITES")?;
+    if secret_writes && !secret_reads {
+        return Err("secret writes require secret reads");
+    }
     let writes = feature("KEEPSAVE_RUST_SESSION_REVOCATION")?;
     if writes && !reads {
         return Err("session revocation requires authenticated reads");
@@ -176,7 +187,7 @@ async fn run() -> Result<(), &'static str> {
     let zone = env::var("KEEPSAVE_RUST_RESPONSE_TIMEZONE").unwrap_or_else(|_| "UTC".into());
     let vault = if secret_reads {
         Some(Arc::new(
-            secret_reads::Vault::load(&options, &zone, historical_reads).await?,
+            secrets::Vault::load(&options, &zone, historical_reads, secret_writes).await?,
         ))
     } else {
         None
@@ -217,6 +228,7 @@ async fn run() -> Result<(), &'static str> {
         limits,
         writes,
         batch_reads,
+        secret_writes,
     )?;
     let app = Router::new()
         .route("/healthz", get(liveness))
@@ -241,7 +253,11 @@ async fn run() -> Result<(), &'static str> {
         app
     };
     let app = if secret_reads {
-        app.merge(secret_reads::routes(batch_reads, historical_reads))
+        app.merge(secrets::routes(
+            batch_reads,
+            historical_reads,
+            secret_writes,
+        ))
     } else {
         app
     };

@@ -26,7 +26,7 @@ struct Batch {
     keys: Vec<String>,
 }
 
-fn valid_key(key: &str) -> bool {
+pub(super) fn valid_key(key: &str) -> bool {
     !key.is_empty()
         && key.len() <= 255
         && !key.contains('=')

@@ -176,6 +176,49 @@ describe('API Client requests', () => {
 });
 
 
+describe('audited secret writes', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    localStorage.clear();
+    setToken(makeFakeJWT(3600));
+  });
+
+  it('sends the observed revision once and refuses to retry a conflict', async () => {
+    const { updateSecret } = await import('./client');
+    global.fetch = vi.fn().mockResolvedValue({ status: 409, ok: false });
+    await expect(updateSecret('project', 'secret', 'fixture', 3)).rejects.toThrow('latest revision');
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledWith('/api/v1/projects/project/secrets/secret', expect.objectContaining({
+      method: 'PUT', redirect: 'error', cache: 'no-store',
+      body: JSON.stringify({ value: 'fixture', expected_revision: 3 }),
+    }));
+    await expect(updateSecret('project', 'secret', 'fixture', Number.NaN)).rejects.toThrow(RangeError);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a lost create response unconfirmed and never redirects or replays', async () => {
+    const { createSecret } = await import('./client');
+    global.fetch = vi.fn().mockRejectedValue(new TypeError('connection closed'));
+    await expect(createSecret('project', 'KEY', 'fixture', 'alpha')).rejects.toThrow('Could not confirm');
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledWith('/api/v1/projects/project/secrets', expect.objectContaining({
+      method: 'POST', redirect: 'error', cache: 'no-store',
+    }));
+  });
+
+  it('recognizes a committed creation and accepts the legacy revision-less update', async () => {
+    const { createSecret, updateSecret } = await import('./client');
+    global.fetch = vi.fn()
+      .mockResolvedValueOnce({ status: 201, ok: true, json: async () => ({ secret: { id: 's', revision: 1 } }) })
+      .mockResolvedValueOnce({ status: 200, ok: true, json: async () => ({ secret: { id: 's', revision: 2 } }) });
+    expect((await createSecret('p', 'NAME', 'fixture', 'alpha')).revision).toBe(1);
+    expect((await updateSecret('p', 's', 'changed')).revision).toBe(2);
+    expect(global.fetch).toHaveBeenLastCalledWith('/api/v1/projects/p/secrets/s', expect.objectContaining({
+      method: 'PUT', body: JSON.stringify({ value: 'changed' }),
+    }));
+  });
+});
+
 describe('audited secret reads', () => {
   beforeEach(() => {
     sessionStorage.clear();

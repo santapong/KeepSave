@@ -65,6 +65,7 @@ pub(crate) enum ApiError {
     Storage,
     NotEnrolled,
     InvalidInput,
+    Conflict,
     Internal,
 }
 
@@ -84,6 +85,7 @@ impl IntoResponse for ApiError {
             ),
             Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal error"),
             Self::InvalidInput => (StatusCode::BAD_REQUEST, "request was invalid"),
+            Self::Conflict => (StatusCode::CONFLICT, "conflict with current state"),
             Self::NotEnrolled => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "project requires vault enrollment",
@@ -99,6 +101,7 @@ impl IntoResponse for ApiError {
             Self::Forbidden => Some("FORBIDDEN"),
             Self::Storage | Self::NotEnrolled => Some("SERVICE_UNAVAILABLE"),
             Self::InvalidInput => Some("INVALID_INPUT"),
+            Self::Conflict => Some("CONFLICT"),
             Self::NotFound => Some("NOT_FOUND"),
             Self::Reauthentication => Some("UNAUTHORIZED"),
             _ => None,

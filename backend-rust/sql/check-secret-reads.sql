@@ -17,7 +17,7 @@ WITH projection(tbl, cols) AS (VALUES
 ), relations AS (
     SELECT c.oid AS rel, n.nspname||'.'||c.relname AS tbl
     FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON c.relnamespace=n.oid
-    WHERE n.nspname IN ('public','keepsave_secret','keepsave_metadata','keepsave_revoke')
+    WHERE n.nspname IN ('public','keepsave_secret','keepsave_metadata','keepsave_revoke','keepsave_mutate')
       AND c.relkind IN ('r','v','p','m','f')
 )
 SELECT current_user=session_user

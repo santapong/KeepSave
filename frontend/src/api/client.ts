@@ -209,9 +209,12 @@ export function isAuthenticated(): boolean {
   return exp > Date.now() / 1000 + 60;
 }
 
+const unconfirmedWrite = 'Could not confirm the save. Reload the secret and check its revision before trying again.';
+
 export async function request<T>(
   path: string,
-  options: RequestInit = {}
+  options: RequestInit = {},
+  operation?: 'secret-write'
 ): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -223,13 +226,28 @@ export async function request<T>(
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const response = await fetch(`${BASE_URL}${path}`, {
-    ...options,
-    headers,
-  });
+  const writingSecret = operation === 'secret-write';
+  let response: Response;
+  try {
+    response = await fetch(`${BASE_URL}${path}`, {
+      ...options,
+      headers,
+      ...(writingSecret ? { redirect: 'error', cache: 'no-store' } : {}),
+    });
+  } catch (error) {
+    if (writingSecret) throw new Error(unconfirmedWrite);
+    throw error;
+  }
 
   if (getToken() !== token) throw new Error('Your account changed. Reload before continuing.');
 
+  if (writingSecret && response.status === 409) {
+    throw new Error('This secret changed. Reload its latest revision before saving again.');
+  }
+  if (writingSecret && (response.status >= 500 ||
+    (response.ok && response.status !== (options.method === 'POST' ? 201 : 200)))) {
+    throw new Error(unconfirmedWrite);
+  }
   if (response.status === 204) {
     return undefined as T;
   }
@@ -239,7 +257,10 @@ export async function request<T>(
     throw new Error('Session expired. Please log in again.');
   }
 
-  const data = await response.json();
+  const data = await response.json().catch((error: unknown) => {
+    if (writingSecret) throw new Error(unconfirmedWrite);
+    throw error;
+  });
   if (getToken() !== token) throw new Error('Your account changed. Reload before continuing.');
   if (!response.ok) {
     const errorMessage =
@@ -249,6 +270,7 @@ export async function request<T>(
     throw new Error(errorMessage || `Request failed with status ${response.status}`);
   }
 
+  if (writingSecret && !data?.secret?.id) throw new Error(unconfirmedWrite);
   return data;
 }
 
@@ -312,10 +334,10 @@ export async function createSecret(
   value: string,
   environment: string
 ): Promise<Secret> {
-  const data = await request<{ secret: Secret }>(`/projects/${projectId}/secrets`, {
+  const data = await request<{ secret: Secret }>(`/projects/${encodeURIComponent(projectId)}/secrets`, {
     method: 'POST',
     body: JSON.stringify({ key, value, environment }),
-  });
+  }, 'secret-write');
   return data.secret;
 }
 
@@ -325,12 +347,16 @@ export async function updateSecret(
   value: string,
   expectedRevision?: number
 ): Promise<Secret> {
+  if (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) {
+    throw new RangeError('Invalid revision. Reload the secret before saving.');
+  }
   const data = await request<{ secret: Secret }>(
-    `/projects/${projectId}/secrets/${secretId}`,
+    `/projects/${encodeURIComponent(projectId)}/secrets/${encodeURIComponent(secretId)}`,
     {
       method: 'PUT',
       body: JSON.stringify({ value, ...(expectedRevision === undefined ? {} : { expected_revision: expectedRevision }) }),
-    }
+    },
+    'secret-write'
   );
   return data.secret;
 }

@@ -1,4 +1,4 @@
-//! Scope checks shared by metadata and current-value reads.
+//! Scope checks shared by metadata reads and secret operations.
 use axum::{
     body::to_bytes,
     extract::Request,
@@ -10,7 +10,11 @@ use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 
 use super::Tx;
-use crate::{agent_status::read_allowed, http::parse_uuid, session_auth::ApiError};
+use crate::{
+    agent_status::{read_allowed, write_allowed},
+    http::parse_uuid,
+    session_auth::ApiError,
+};
 
 const INVALID: ApiError = ApiError::Legacy(StatusCode::UNAUTHORIZED, "invalid api key");
 const HIDDEN: ApiError = ApiError::Legacy(StatusCode::NOT_FOUND, "secret not found");
@@ -102,6 +106,12 @@ impl ReadScope {
             .any(|s| s.split(':').next() == Some("read"))
     }
 
+    pub fn allows_write(&self) -> bool {
+        self.scopes
+            .iter()
+            .any(|s| s.split(':').next() == Some("write"))
+    }
+
     pub fn check_hint(&self, target: Option<&str>) -> Result<(), ApiError> {
         if let Some(env) = &self.environment
             && let Some(target) = target.filter(|s| !s.is_empty())
@@ -129,6 +139,19 @@ impl ReadScope {
         request: Request,
     ) -> Result<Uuid, ApiError> {
         self.check_request(request).await?;
+        self.check_resource(pool, raw, read_allowed).await
+    }
+
+    pub async fn admit_update(&self, pool: &PgPool, raw: &str) -> Result<Uuid, ApiError> {
+        self.check_resource(pool, raw, write_allowed).await
+    }
+
+    async fn check_resource(
+        &self,
+        pool: &PgPool,
+        raw: &str,
+        allows: fn(&[String], &str) -> bool,
+    ) -> Result<Uuid, ApiError> {
         let secret = parse_uuid(raw).ok_or(ApiError::Legacy(
             StatusCode::BAD_REQUEST,
             "invalid resource id",
@@ -144,7 +167,7 @@ impl ReadScope {
         .await
         .map_err(|_| ApiError::Internal)?
         .ok_or(HIDDEN)?;
-        if !read_allowed(&self.scopes, &name)
+        if !allows(&self.scopes, &name)
             || self
                 .environment
                 .as_ref()

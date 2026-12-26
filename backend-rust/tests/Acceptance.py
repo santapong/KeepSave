@@ -50,6 +50,7 @@ class Acceptance:
         self.database = None
         self.api = None
         self.pg_port = 5432  # This socket lives inside the suite's private directory.
+        self.max_connections = 12
 
     def _pg(self, name):
         return str(self.pg_bin / name)
@@ -94,7 +95,7 @@ class Acceptance:
                 self._pg('postgres'), '-D', str(self.data), '-k', str(self.root),
                 '-p', str(self.pg_port), '-c', 'listen_addresses=',
                 '-c', 'unix_socket_permissions=0700', '-c', 'shared_buffers=16MB',
-                '-c', 'max_connections=12', '-c', 'max_wal_senders=0',
+                '-c', f'max_connections={self.max_connections}', '-c', 'max_wal_senders=0',
                 '-c', 'logging_collector=off'], cwd=self.root, env=self.env,
                 stdout=output, stderr=output, start_new_session=True)
         end = time.monotonic() + 15

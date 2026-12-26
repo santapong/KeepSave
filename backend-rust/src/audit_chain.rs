@@ -112,11 +112,12 @@ pub(crate) fn revocation_hash(
     hex::encode(mac.finalize().into_bytes())
 }
 
-pub(crate) fn read_hash(
+pub(crate) fn vault_hash(
     key: &[u8; 32],
     previous: &str,
     actor: Uuid,
     project: Uuid,
+    action: &str,
     environment: &str,
     details: &str,
 ) -> Result<String, &'static str> {
@@ -127,7 +128,7 @@ pub(crate) fn read_hash(
             previous.as_bytes(),
             actor.to_string().as_bytes(),
             project.to_string().as_bytes(),
-            b"secret.read",
+            action.as_bytes(),
             environment.as_bytes(),
             &details,
             b"",
