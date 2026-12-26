@@ -23,6 +23,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hmac = "0.12"
 hex = "0.4"
 ring = "0.17.14"
+regex = { version = "1", default-features = false, features = ["std", "perf"] }
 ryu = "1"
 zeroize = "1"
 sha2 = "0.10"

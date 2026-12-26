@@ -1,5 +1,5 @@
-//! Wire-compatible with backend/internal/repository/audit_repo.go. The writer
-//! receives only the installation's 32-byte derived audit key.
+//! Wire-compatible with backend/internal/repository/audit_repo.go. These
+//! functions accept only the installation's 32-byte derived audit key.
 use futures_util::TryStreamExt;
 use hmac::{Hmac, Mac};
 use serde::Serialize;
@@ -17,7 +17,7 @@ const UNAVAILABLE: &str = "audit chain verification unavailable";
 
 // The Go verifier unmarshals JSONB as interface{} (every number is float64)
 // and re-marshals it with encoding/json's default HTML escaping.
-struct GoJson;
+pub(crate) struct GoJson;
 
 impl Formatter for GoJson {
     fn write_string_fragment<W: ?Sized + Write>(
@@ -110,6 +110,30 @@ pub(crate) fn revocation_hash(
         ],
     );
     hex::encode(mac.finalize().into_bytes())
+}
+
+pub(crate) fn read_hash(
+    key: &[u8; 32],
+    previous: &str,
+    actor: Uuid,
+    project: Uuid,
+    environment: &str,
+    details: &str,
+) -> Result<String, &'static str> {
+    let details = canonical_details(details)?;
+    let mac = entry_mac(
+        key,
+        [
+            previous.as_bytes(),
+            actor.to_string().as_bytes(),
+            project.to_string().as_bytes(),
+            b"secret.read",
+            environment.as_bytes(),
+            &details,
+            b"",
+        ],
+    );
+    Ok(hex::encode(mac.finalize().into_bytes()))
 }
 
 type Digest = [u8; 32];

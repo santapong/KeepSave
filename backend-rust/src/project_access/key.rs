@@ -1,5 +1,4 @@
-//! API keys are accepted on history only. Check the request and the live
-//! secret first, then the current grant against the locked journal entry.
+//! Scope checks shared by metadata and current-value reads.
 use axum::{
     body::to_bytes,
     extract::Request,
@@ -16,13 +15,17 @@ use crate::{agent_status::read_allowed, http::parse_uuid, session_auth::ApiError
 const INVALID: ApiError = ApiError::Legacy(StatusCode::UNAUTHORIZED, "invalid api key");
 const HIDDEN: ApiError = ApiError::Legacy(StatusCode::NOT_FOUND, "secret not found");
 
-pub(super) struct ApiKey {
+pub(crate) struct ApiKey {
     pub id: Uuid,
     pub user_id: Uuid,
-    pub project_id: Uuid,
     digest: String,
-    environment: Option<String>,
-    scopes: Vec<String>,
+    pub scope: ReadScope,
+}
+
+pub(crate) struct ReadScope {
+    pub project_id: Uuid,
+    pub environment: Option<String>,
+    pub scopes: Vec<String>,
 }
 
 impl ApiKey {
@@ -50,24 +53,57 @@ impl ApiKey {
         Ok(Self {
             id,
             user_id,
-            project_id,
             digest,
-            environment,
-            scopes,
+            scope: ReadScope {
+                project_id,
+                environment,
+                scopes,
+            },
         })
     }
 
-    pub async fn admit_secret(
+    pub async fn current(&self, tx: &mut Tx) -> Result<ReadScope, ApiError> {
+        let current = Self::lookup(&mut **tx, self.digest.clone())
+            .await
+            .map_err(|_| ApiError::Forbidden)?;
+        if current.id != self.id
+            || current.user_id != self.user_id
+            || current.scope.project_id != self.scope.project_id
+        {
+            return Err(ApiError::Forbidden);
+        }
+        Ok(current.scope)
+    }
+
+    pub async fn recheck(
         &self,
-        pool: &PgPool,
-        raw: &str,
-        request: Request,
-    ) -> Result<Uuid, ApiError> {
-        if !self
-            .scopes
+        tx: &mut Tx,
+        environment: &str,
+        name: &str,
+    ) -> Result<(), ApiError> {
+        let scope = self.current(tx).await?;
+        if !scope.permits_environment(environment) || !read_allowed(&scope.scopes, name) {
+            return Err(ApiError::Forbidden);
+        }
+        Ok(())
+    }
+}
+
+impl ReadScope {
+    pub fn permits_environment(&self, environment: &str) -> bool {
+        self.environment
+            .as_ref()
+            .is_none_or(|bound| bound == environment)
+    }
+
+    pub fn allows_read(&self) -> bool {
+        self.scopes
             .iter()
             .any(|s| s.split(':').next() == Some("read"))
-        {
+    }
+
+    pub async fn check_request(&self, request: Request) -> Result<(), ApiError> {
+        if !self.allows_read() {
             return Err(ApiError::Forbidden);
         }
         if let Some(env) = &self.environment
@@ -76,6 +112,16 @@ impl ApiKey {
         {
             return Err(ApiError::Forbidden);
         }
+        Ok(())
+    }
+
+    pub async fn admit_secret(
+        &self,
+        pool: &PgPool,
+        raw: &str,
+        request: Request,
+    ) -> Result<Uuid, ApiError> {
+        self.check_request(request).await?;
         let secret = parse_uuid(raw).ok_or(ApiError::Legacy(
             StatusCode::BAD_REQUEST,
             "invalid resource id",
@@ -101,25 +147,7 @@ impl ApiKey {
         }
         Ok(secret)
     }
-
-    pub async fn recheck(self, tx: &mut Tx, environment: &str, name: &str) -> Result<(), ApiError> {
-        let current = Self::lookup(&mut **tx, self.digest)
-            .await
-            .map_err(|_| ApiError::Forbidden)?;
-        if current.id != self.id
-            || current.user_id != self.user_id
-            || current.project_id != self.project_id
-            || current
-                .environment
-                .is_some_and(|bound| bound != environment)
-            || !read_allowed(&current.scopes, name)
-        {
-            return Err(ApiError::Forbidden);
-        }
-        Ok(())
-    }
 }
-
 // net/url drops the individual malformed query pair. The form decoder
 // alone would keep raw semicolons and broken percent escapes.
 fn valid_query_pair(pair: &str) -> bool {
@@ -140,19 +168,23 @@ fn valid_query_pair(pair: &str) -> bool {
     true
 }
 
+pub(crate) fn query_value(query: Option<&str>, field: &str) -> Option<String> {
+    query?
+        .split('&')
+        .filter(|pair| valid_query_pair(pair))
+        .flat_map(|pair| form_urlencoded::parse(pair.as_bytes()))
+        .find(|(name, _)| name == field)
+        .map(|(_, value)| value.into_owned())
+}
+
 // Go considers the first query value before probing a JSON GET body. Do
 // this before taking locks and never let an absent hint replace checking
 // the actual environment from the database.
 async fn target_environment(request: Request) -> Result<Option<String>, ApiError> {
-    let query = request.uri().query().unwrap_or_default();
-    if let Some((_, target)) = query
-        .split('&')
-        .filter(|pair| valid_query_pair(pair))
-        .flat_map(|pair| form_urlencoded::parse(pair.as_bytes()))
-        .find(|(k, _)| k == "environment")
-        && !target.is_empty()
+    if let Some(target) =
+        query_value(request.uri().query(), "environment").filter(|s| !s.is_empty())
     {
-        return Ok(Some(target.into_owned()));
+        return Ok(Some(target));
     }
     let json = request
         .headers()

@@ -118,7 +118,7 @@ The opt-in public API uses its own loopback listener and local PostgreSQL connec
 
 With KEEPSAVE_RUST_AUTH_READS=1, the local Rust listener receives human Bearer tokens on the project and account-session lists. The supported installation uses Go's RS256-only verification policy. Rust needs the current public verification keys and specific metadata columns for users, sessions, projects and organization membership. Keep signing keys, vault keys, ciphertext, passwords and token values out of grants, responses and logs. Verify the signature and the exact live session record, including its stored token hash and expiry, before selecting a projection restricted to that subject. One repeatable-read snapshot binds authentication and the returned rows. A newly admitted request after a committed revocation or membership removal sees the new state. Already delivered data remains with its recipient.
 
-The public Vite bridge strips credentials. Separate session and project switches select specific authenticated routes below. Exercise project-list reads directly on the local Rust listener. External credential forwarding, production ingress, HS256 cutover and secret value reads have separate acceptance requirements.
+The public Vite bridge strips credentials. Separate session and project switches select specific authenticated routes below. Exercise project-list reads directly on the local Rust listener. Current-value reads have an additional local switch and separate credentials below. External credential forwarding, production ingress and HS256 cutover require separate acceptance.
 
 ## Rust project detail and revision history (local opt-in)
 
@@ -132,10 +132,10 @@ The project Vite switch sends only the selected credential to the configured loo
 
 | STRIDE threat | Local control and evidence |
 | --- | --- |
-| Spoofing and elevation of privilege | Verify the selected credential and recheck current authority after the wait in `backend-rust/src/project_metadata.rs:117` and `backend-rust/src/project_metadata/key.rs:105`. Robot changes membership, sessions and key grants while both readers are blocked. |
+| Spoofing and elevation of privilege | Verify the selected credential and recheck current authority after the wait in `backend-rust/src/project_metadata.rs:74` and `backend-rust/src/project_access/key.rs:65`. Robot changes membership, sessions and key grants while both readers are blocked. |
 | Tampering and repudiation | The reader lacks mutation grants. `backend-rust/sql/check-project-metadata.sql:1` checks effective privileges. Robot compares the audit head and event counts around reads. Reading metadata is not an audited mutation. |
-| Information disclosure | Limit key lookup to the presented digest in `backend-rust/sql/project-metadata-grants.sql:17` and revision output to the fields in `backend-rust/src/project_metadata.rs:191`. Verify the selected credential and trusted local origin at `frontend/vite.config.ts:77`. |
-| Denial of service | The per-peer limiter, bounded body inspection at `backend-rust/src/project_metadata/key.rs:146` and transaction timeouts at `backend-rust/src/project_metadata.rs:117` limit work. The exclusive project lock still serializes competing readers. |
+| Information disclosure | Limit key lookup to the presented digest in `backend-rust/sql/project-metadata-grants.sql:17` and revision output to the fields in `backend-rust/src/project_metadata.rs:134`. Verify the selected credential and trusted local origin at `frontend/vite.config.ts:88`. |
+| Denial of service | The per-peer limiter, bounded body inspection at `backend-rust/src/project_access/key.rs:183` and transaction timeouts at `backend-rust/src/project_access.rs:71` limit work. The exclusive project lock still serializes competing readers. |
 
 ## Rust current secret reads (local opt-in)
 
@@ -143,15 +143,15 @@ KeepSave #225 widens the local trust boundary. With the current-value switch ena
 
 | STRIDE threat | Design and required check |
 | --- | --- |
-| Spoofing and privilege elevation | Enforce current session, role, API key or leased-agent authority under ordered locks. Compare denied, revoked and narrowed grants before any secret is returned. |
-| Tampering | Use the existing AES-256-GCM envelopes, the revision's own wrapped key and the matching project. Reject invalid envelopes. Test both language directions on synthetic data before implementing HTTP reads. |
-| Repudiation | Each admitted value requires its own atomic audit-chain and outbox event. Check rollback on failure and verify the chain with Go after Rust commits. |
-| Disclosure | Keep values out of errors, logs, caches, redirects and test reports. Restrict private key files. Clear decrypted buffers on drop where possible. A delivered response and runtime copies cannot be recalled or guaranteed erased. |
-| Denial of service | Bound transaction waits, the raw collection size and reference expansion. A busy reader can hold the project or audit lock. Keep ingress local. |
+| Spoofing and privilege elevation | Enforce current session, role, API key or leased-agent authority under ordered locks. Compare denied, revoked and narrowed grants before any secret is returned. See `backend-rust/src/secret_reads/authority.rs:89`. |
+| Tampering | Use the existing AES-256-GCM envelopes, the revision's own wrapped key and the matching project. Reject invalid envelopes. Test both language directions on synthetic data before implementing HTTP reads. See `backend-rust/src/vault_crypto.rs:26`. |
+| Repudiation | Each admitted value requires its own atomic audit-chain and outbox event. Check rollback on failure and verify the chain with Go after Rust commits. See `backend-rust/src/secret_reads/events.rs:6`. |
+| Disclosure | Keep values out of errors, logs, caches, redirects and test reports. Restrict private key files. Clear decrypted buffers on drop where possible. A delivered response and runtime copies cannot be recalled or guaranteed erased. See `backend-rust/sql/secret-read-grants.sql:68`. |
+| Denial of service | Bound transaction waits, the raw collection size and reference expansion. A busy reader can hold the project or audit lock. Keep ingress local. See `backend-rust/src/secret_reads/resolve.rs:78`. |
 
 ## Rust session revocation and logout (local opt-in)
 
-The Rust process becomes a trusted writer only when the operator enables session revocation alongside authenticated reads. It receives a separate PostgreSQL login and the existing derived audit-chain key via a private file. Possession of that key is sensitive because it authenticates audit entries for the whole installation. The process verifies the existing nonempty chain at startup. It needs access to the canonical audit fields for that check. Treat this host like the Go control host. Keep the master key, signing keys and secret values outside the Rust process.
+The session revocation profile lets Rust update the revocation flag and append identity events alongside authenticated reads. It receives a separate PostgreSQL login and the existing derived audit-chain key via a private file. Possession of that key is sensitive because it authenticates audit entries for the whole installation. The process verifies the existing nonempty chain at startup. It needs access to the canonical audit fields for that check. Treat this host like the Go control host. The session-only profile has no need for the master key, signing keys or secret values. The current-value profile changes this boundary as described above.
 
 The write path accepts a tracked RS256 human session. It locks the same user and owned session rows as Go, then rechecks live caller binding and expiry before the transition. The audit head is locked last. Revocation, the chained audit record and the local identity job must commit together. A second remote revoke is idempotent. A self-revoked credential fails the next admission. On a lost response the account UI checks current state before retrying. A dedicated owner-installed SQL helper locks only named rows. Restricted views permit only the revocation direction and scoped event inserts. Keep the writer separate from the public reader, restrict both to the same local database, and take the writer offline if its audit material or database identity changes.
 

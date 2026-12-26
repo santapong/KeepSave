@@ -38,7 +38,7 @@ SELECT current_user = session_user
    )
    AND NOT EXISTS (
        SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid
-       WHERE n.nspname IN ('public','keepsave_metadata','keepsave_revoke')
+       WHERE n.nspname IN ('public','keepsave_metadata','keepsave_revoke','keepsave_secret')
          AND c.relkind IN ('r','v','p','f','m')
          AND (has_any_column_privilege(c.oid, 'INSERT,UPDATE')
               OR has_table_privilege(c.oid, 'DELETE,TRUNCATE,TRIGGER')

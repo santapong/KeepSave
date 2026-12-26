@@ -23,6 +23,7 @@ use crate::{
     AppState, audit_chain,
     http::parse_uuid,
     local_database,
+    local_writer::{read_key, require_one, separate_login},
     session_auth::{ApiError, Human, authenticate},
 };
 
@@ -32,58 +33,20 @@ pub(crate) struct SessionWriter {
     audit_key: Zeroizing<[u8; 32]>,
 }
 
-#[cfg(not(unix))]
-fn read_key(_: &FilePath) -> Result<Zeroizing<[u8; 32]>, &'static str> {
-    Err("session revocation requires a Unix key file")
-}
-
-#[cfg(unix)]
-fn read_key(path: &FilePath) -> Result<Zeroizing<[u8; 32]>, &'static str> {
-    use rustix::fs::OFlags;
-    use std::{
-        fs::OpenOptions,
-        io::Read,
-        os::unix::fs::{MetadataExt, OpenOptionsExt},
-    };
-    const INVALID: &str = "expected a private, owner-only 32-byte audit key file";
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
-        .open(path)
-        .map_err(|_| INVALID)?;
-    let meta = file.metadata().map_err(|_| INVALID)?;
-    if !meta.is_file()
-        || meta.uid() != rustix::process::geteuid().as_raw()
-        || !matches!(meta.mode() & 0o7777, 0o400 | 0o600)
-        || meta.len() != 32
-    {
-        return Err(INVALID);
-    }
-    let mut key = Zeroizing::new([0u8; 32]);
-    file.read_exact(&mut *key).map_err(|_| INVALID)?;
-    if file.read(&mut [0]).map_err(|_| INVALID)? != 0 {
-        return Err(INVALID);
-    }
-    Ok(key)
-}
-
 impl SessionWriter {
     pub(crate) async fn load(reader: &PgConnectOptions) -> Result<Self, &'static str> {
         let url = env::var("KEEPSAVE_RUST_WRITER_DATABASE_URL")
             .map_err(|_| "session revocation requires a dedicated writer database URL")?;
         let writer = local_database(&url)?;
-        if reader.get_database().is_none()
-            || reader.get_database() != writer.get_database()
-            || reader.get_port() != writer.get_port()
-            || reader.get_socket() != writer.get_socket()
-            || (reader.get_socket().is_none() && reader.get_host() != writer.get_host())
-            || reader.get_username() == writer.get_username()
-        {
+        if !separate_login(reader, &writer) {
             return Err("the reader and writer need separate logins to the same local database");
         }
         let path = env::var_os("KEEPSAVE_RUST_AUDIT_KEY_FILE")
             .ok_or("session revocation requires KEEPSAVE_RUST_AUDIT_KEY_FILE")?;
-        let audit_key = read_key(FilePath::new(&path))?;
+        let audit_key = read_key(
+            FilePath::new(&path),
+            "expected a private, owner-only 32-byte audit key file",
+        )?;
         let pool = PgPoolOptions::new()
             .max_connections(2)
             .acquire_timeout(Duration::from_secs(3))
@@ -215,13 +178,6 @@ impl SessionWriter {
         ).bind(actor).bind(target).execute(&mut **tx).await.map_err(|_| ApiError::Internal)?;
         require_one(job)
     }
-}
-
-fn require_one(result: sqlx::postgres::PgQueryResult) -> Result<(), ApiError> {
-    if result.rows_affected() != 1 {
-        return Err(ApiError::Internal);
-    }
-    Ok(())
 }
 
 async fn caller(state: &AppState, headers: &HeaderMap) -> Result<Human, ApiError> {

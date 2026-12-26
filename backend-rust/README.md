@@ -33,7 +33,7 @@ Set `KEEPSAVE_RUST_AUTH_READS=1` and `KEEPSAVE_RUST_PROJECT_METADATA=1` on the l
 | GET /api/v1/projects/{id} | A human session with personal ownership or active organization membership at viewer level or above. Returns the same eight project fields as the list, under `project`. |
 | GET /api/v1/projects/{id}/secrets/{secretId}/versions | A human with project access or a scoped API key. Returns up to 100 entries, newest first. Each contains `revision`, `operation`, `created_at` and `actor_id` when present. |
 
-A nonempty X-API-Key takes precedence over a Bearer token on history, including when the key is invalid. The key needs read scope for the project, environment and actual secret name. A mismatched name or stored environment gets the same 404 as a missing live secret. An authorized human can see a deletion revision. Both routes recheck access after acquiring the same ordered PostgreSQL locks as Go. See the [handlers](src/project_metadata.rs) and [key checks](src/project_metadata/key.rs).
+A nonempty X-API-Key takes precedence over a Bearer token on history, including when the key is invalid. The key needs read scope for the project, environment and actual secret name. A mismatched name or stored environment gets the same 404 as a missing live secret. An authorized human can see a deletion revision. Both routes recheck access after acquiring the same ordered PostgreSQL locks as Go. See the [handlers](src/project_metadata.rs) and [key checks](src/project_access/key.rs).
 
 Have a trusted database owner apply the [authenticated read grants](sql/authenticated-read-grants.sql) and then install the [metadata grants and functions](sql/project-metadata-grants.sql) once on the same local database. Use a dedicated non-owner login with CONNECT. For example, from this directory with psql configured for the disposable database and an existing login named `metadata_reader`, run
 
@@ -51,11 +51,55 @@ KEEPSAVE_RUST_PROJECT_PROXY=1 KEEPSAVE_RUST_PUBLIC_PORT=18080 \
 KEEPSAVE_API_PROXY=http://127.0.0.1:8080 npm run dev -- --host 127.0.0.1
 ```
 
-This switch forwards only body-free GETs with canonical UUID paths and the selected credential to a trusted loopback listener. History can include the first `environment` query value from `alpha`, `uat` or `prod`. Other query fields are dropped. A failed Rust request is never replayed against Go. Sign in with a synthetic account, open a project, then choose **History** next to an Alpha secret. The project list, live secret list, individual values and restore actions still use Go. To roll back, unset `KEEPSAVE_RUST_PROJECT_PROXY` and restart Vite, then drain Rust and disable `KEEPSAVE_RUST_PROJECT_METADATA`. No journal conversion is needed.
+This switch forwards only body-free GETs with canonical UUID paths and the selected credential to a trusted loopback listener. History can include the first `environment` query value from `alpha`, `uat` or `prod`. Other query fields are dropped. A failed Rust request is never replayed against Go. Sign in with a synthetic account, open a project, then choose **History** next to an Alpha secret. With only this proxy switch set, the project list, current secret values and restore actions still use Go. To roll back, unset `KEEPSAVE_RUST_PROJECT_PROXY` and restart Vite, then drain Rust and disable `KEEPSAVE_RUST_PROJECT_METADATA`. No journal conversion is needed.
+
+## Current secret values
+
+This local PostgreSQL profile is **off by default**. It gives the Rust process access to the existing vault master key. Qualify [encryption compatibility](#check-encryption-compatibility-before-value-reads) with the exact build and a disposable Go-seeded database first. Keep traffic on Go for unsupported installations.
+
+| Method and path | Result |
+| --- | --- |
+| GET /api/v1/projects/{id}/secrets?environment=alpha | The authorized current entries in database key order, under `secrets`. A missing environment is a 400. No matching keys gives an empty array. |
+| GET /api/v1/projects/{id}/secrets/{secretId} | The current entry under `secret`. A deleted, missing or hidden entry gives a 404. |
+
+These routes require a personal owner or an active organization editor, promoter or admin. A nonempty X-API-Key takes priority over a Bearer token. Human sessions, scoped API keys and active leased agent tokens must pass the Go admission checks. The [value authorization code](src/secret_reads/authority.rs) rechecks current authority under project locks. It checks the deadline again for each row. A key must match the actual secret name and environment. A lease also needs its recorded issuance, current parent and valid scope.
+
+For each admitted value, Rust appends a chained `secret.read` audit record and a local `vault.event` job, then opens the current revision using its own wrapped key. A failed event, decryption or raw list size check rolls back the complete transaction. Only committed reads reach the client. Responses use `Cache-Control: no-store`. A retry can create another read event.
+
+The list accepts `resolve=true`. Go's 4 MiB raw collection limit counts each encoded internal record before resolution. References resolve after commit against authorized entries in the same environment. A missing reference returns 403 and preserves the original read events. Cycles retain literal tokens and recursion stops at depth 16. **Compatibility limit** — Rust also caps cumulative expansion work at 64 MiB and 1,048,576 substitutions per request. Exceeding either returns 400 after the raw read commits. The Go resolver lacks these two limits.
+
+### Enable on a private development host
+
+1. Apply the reader and metadata grants above. Have a trusted schema owner provision a different non-owner login with CONNECT to the same local database. Install [secret read grants](sql/secret-read-grants.sql) once. For example, with the database already selected in psql, use `psql -X -v ON_ERROR_STOP=1 -v vault=vault_reader -f sql/secret-read-grants.sql`. The role can select current encrypted envelopes through a view, append restricted events and advance the audit head. It cannot select historical ciphertext or raw vault key tables. Keep it separate from the optional session writer.
+2. Provision the existing 32 **binary** master-key bytes as an owner-only regular file, mode 0400 or 0600, owned by the Rust process user. The file must be local and cannot be a symlink. Never pass key bytes, secret values or tokens on the command line or through Vite. Use synthetic accounts and disposable keys for development.
+3. Supply the following settings privately to the Rust server. The value profile derives its audit subkey internally. Session revocation still has its own configuration when enabled.
+
+| Variable | Required value |
+| --- | --- |
+| `KEEPSAVE_RUST_AUTH_READS` | `1` |
+| `KEEPSAVE_RUST_PROJECT_METADATA` | `1` |
+| `KEEPSAVE_RUST_SECRET_READS` | `1` |
+| `KEEPSAVE_RUST_DATABASE_URL` | Existing metadata reader connection |
+| `KEEPSAVE_RUST_SECRET_DATABASE_URL` | Dedicated local vault connection |
+| `KEEPSAVE_RUST_MASTER_KEY_FILE` | Private key file path |
+| `KEEPSAVE_RUST_RESPONSE_TIMEZONE` | Match Go's database time zone |
+
+Startup checks the [effective grants](sql/check-secret-reads.sql) and verifies the existing nonempty audit chain under its head lock. Grant drift makes `/readyz` unavailable. Up to two additional database connections are used. Restart the service after changing key material. Operators must manage the database objects, role memberships and file custody.
+
+To try the app with a trusted loopback server, keep the relative API base and start Vite from the frontend directory with
+
+```sh
+KEEPSAVE_RUST_SECRET_PROXY=1 KEEPSAVE_RUST_PUBLIC_PORT=18080 \
+KEEPSAVE_API_PROXY=http://127.0.0.1:8080 npm run dev -- --host 127.0.0.1
+```
+
+The independent Vite switch selects only the two canonical body-free GETs. It forwards the selected credential, a supported environment and the list resolution option. It refuses redirects and never retries an audited read against Go. Enable `KEEPSAVE_RUST_PROJECT_PROXY=1` separately for detail and history metadata. Go retains login, historical values, batch reads, restore and vault mutations.
+
+To roll back, unset `KEEPSAVE_RUST_SECRET_PROXY` and restart Vite against Go. Drain Rust and restart it without `KEEPSAVE_RUST_SECRET_READS`, its master-key file setting and its dedicated vault connection. Verify Go startup against the committed audit chain and read a known synthetic entry. No data rewrite is required. Existing audit events and jobs must remain intact.
 
 ## Session revocation and logout
 
-Both writes are disabled by default. They use the same tracked human session and RS256 policy as the read API.
+Both session writes are disabled by default. They use the same tracked human session and RS256 policy as the read API.
 
 | Method and path | Effect |
 | --- | --- |
@@ -141,6 +185,23 @@ python3 -m robot --outputdir /tmp/keepsave-robot-report tests/acceptance.robot
 
 On a noexec checkout, export CARGO_TARGET_DIR pointing to a writable directory on an executable filesystem before building. PG_SHARE can point to the PostgreSQL share directory for a relocated installation. See [the migration decision and remaining stages](../docs/adr/0030-incremental-rust-backend.md).
 
+## Check encryption compatibility before value reads
+
+Run these checks from `backend-rust` in a disposable build environment with Go 1.27.3 and Rust 1.99.1. Use a writable, executable location for the test peer. The helper links the local [Go crypto package](../backend/internal/crypto/crypto.go) through a test-only module. Synthetic keys and payloads travel over pipes. There is no need to point the tests at an existing installation.
+
+```sh
+(
+  set -eu
+  peer_dir="$(mktemp -d)"
+  export KEEPSAVE_GO_CRYPTO_REFERENCE="$peer_dir/go-crypto"
+  trap 'rm -f "$KEEPSAVE_GO_CRYPTO_REFERENCE" && rmdir "$peer_dir"' EXIT
+  (cd tests/go-interop && CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$KEEPSAVE_GO_CRYPTO_REFERENCE" .)
+  cargo test --locked --features go-interop --test vault_interop
+)
+```
+
+The [cross-language tests](tests/vault_interop.rs) have Go open a Rust-produced envelope, check the audit subkey, encrypt the bytes again under a fresh Go data key and send that envelope to the [Rust reader](src/vault_crypto.rs). Both layers use the existing AES-256-GCM format with a 12-byte nonce, a 16-byte suffix tag and empty associated data. The suite checks empty, Unicode, binary and large inputs, retained envelopes, incorrect keys and damaged input. Stop on any failure. The runtime only opens envelopes.
+
 ## Compare authenticated reads and writes with Go
 
 Build the reference server from the same checkout. Supply PG_BIN, KEEPSAVE_RUST_TEST_BINARY and your Robot Python as in the public suite. Set KEEPSAVE_GO_TEST_BINARY to the **absolute** path of the built Go server. On Linux, the differential suite runs as a non-root user inside a network namespace containing only loopback, since the reference Go server binds all interfaces. For example, from the repository root with an executable build directory:
@@ -148,7 +209,7 @@ Build the reference server from the same checkout. Supply PG_BIN, KEEPSAVE_RUST_
 ```sh
 (cd backend && CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$KEEPSAVE_GO_TEST_BINARY" ./cmd/server)
 unshare --user --map-current-user --net --keep-caps sh -ec \
-  'ip link set lo up; exec python3 -m robot --outputdir "$1" backend-rust/tests/auth_parity.robot backend-rust/tests/revocation_parity.robot backend-rust/tests/metadata_parity.robot' \
+  'ip link set lo up; exec python3 -m robot --outputdir "$1" backend-rust/tests/auth_parity.robot backend-rust/tests/revocation_parity.robot backend-rust/tests/metadata_parity.robot backend-rust/tests/secret_read_parity.robot' \
   parity "$REPORT_DIR"
 ```
 
@@ -157,6 +218,8 @@ Set REPORT_DIR to a fresh local report directory. The suite creates a private Po
 The [revocation suite](tests/revocation_parity.robot) clones the seeded database before either implementation changes it. It compares identical authenticated requests, session status, exact HMAC head and revision, audit contents and outbox events. Each implementation generates its own row IDs and timestamps. Controlled failures check rollback and recovery. A lock-order test reproduces a revoke waiting behind a successful logout. Go restarts against the Rust database to verify the final chain. Run with `KEEPSAVE_PARITY_TIMEZONE=Asia/Bangkok` and again with `KEEPSAVE_PARITY_TIMEZONE=UTC`, each using a fresh report directory. The fixture supplies both private URLs and a generated audit key.
 
 The [metadata suite](tests/metadata_parity.robot) uses the same Go-migrated database for both servers. It compares HTTP status and complete parsed JSON against Go and checks the expected outcomes independently. It covers every organization role, credential precedence, scoped keys, deleted history, a 101-revision Go journal, a separate synthetic tombstone with no actor, missing and excessive privileges, outage and recovery. For concurrent checks it observes both requests blocked on the same subject in PostgreSQL before changing authority. The revocation suite also enables both features together on cloned state, revokes a login, and tests both readers with the revoked login and a surviving sibling.
+
+The [current secret read suite](tests/secret_read_parity.robot) clones the seeded database before comparison, including rotation, deleted entries and a deliberately invalid synthetic revision. It compares status, parsed JSON, chain links, audit details and queued job payloads. Error checks include failed final-row inserts, expired credentials during an audit wait, inaccessible references and database loss. Concurrent Go and Rust lists share one database and are checked against serial Go reads. The suite restarts Go on the Rust database to verify the final chain. Reports contain counts and outcomes. Keep raw request bodies, key files and values out of diagnostic output.
 
 ## Public milestone on 3 December 2026
 
@@ -168,7 +231,7 @@ The application source for this branch starts at 24da425. The older November fro
 
 The authenticated suite ran ten scenarios against an unmodified Go server built from this repository and the Rust candidate, on PostgreSQL 16.15. In each of Asia/Bangkok and UTC, 43 paired requests matched on HTTP status and parsed JSON: 15 successes, 24 unauthorized, two forbidden and two service-unavailable responses. Nine public-route regressions also passed. The tests use Go-issued human sessions, a scoped API key and a Go-issued leased agent credential. They exercise stored-session expiry and hash mismatches, logout, loss of membership, live and revoked agent leases, and database outage/recovery.
 
-The supported comparison uses synchronized RS256 verification keys. Rust reads key status from PostgreSQL on each request. Go keeps its loaded keys in memory, so rotation across running instances and restart behavior require a separate comparison before an external cutover. A database outage can also change the precise refusal status for an invalid signature because Rust needs the public key lookup before checking it. Both services deny access. Plaintext vault reads and all writes outside session revocation retain their existing Go paths.
+The supported comparison uses synchronized RS256 verification keys. Rust reads key status from PostgreSQL on each request. Go keeps its loaded keys in memory, so rotation across running instances and restart behavior require a separate comparison before an external cutover. A database outage can also change the precise refusal status for an invalid signature because Rust needs the public key lookup before checking it. Both services deny access. At this milestone all vault reads and writes still used the Go service.
 
 ## Revocation verification, 26 December 2026
 
@@ -181,3 +244,16 @@ The local Vite/browser check signed in through Go, stopped that disposable Go pr
 KeepSave #224 passed all 52 Robot Framework 7.4.2 scenarios separately in Asia/Bangkok and UTC on PostgreSQL 16.16. Each run included nine public tests, eleven authenticated list tests, thirteen session tests and nineteen metadata tests. Across the metadata and combined session scenarios, each timezone included 42 project-detail and 85 history comparisons against the unmodified Go server. HTTP status and parsed JSON matched on all 127 pairs. Six pairs per run waited for a database lock while membership, session or API-key access changed.
 
 A visible browser using Vite and synthetic accounts exercised sign-in, project selection and the history panel. Loopback observers verified that Go handled login and secret listing, while Rust served project detail and revision summaries. The panel showed the update and creation in descending order without the test value. The check left restore untouched. These results cover the local PostgreSQL profile. Production routing, key rotation across running instances, and alternate database engines require separate acceptance.
+
+## Current-value verification, 26 December 2026
+
+KeepSave #225 first passed the two-way encryption tests at `034643d`. The final local comparison used the same crypto implementation, Rust 1.99.1, Go 1.27.3, PostgreSQL 16.16 and Robot Framework 7.4.2. The reference backend tree remained unchanged.
+
+| Time zone | Full Robot suite | List pairs | Individual pairs | Matched read events and jobs per server |
+| --- | ---: | ---: | ---: | ---: |
+| Asia/Bangkok | 71/71 | 62 | 61 | 73 each |
+| UTC | 71/71 | 62 | 61 | 73 each |
+
+All 246 current-value request pairs matched on HTTP status and parsed JSON. Each run included eight comparisons with an observed lock wait. Two issues fixed during review now have regression tests. When an API key expired during an audit wait, Rust initially returned an extra row. Go also replaced each malformed byte of a quoted import separately, which affected string and size accounting. The corrected behavior passed in both time zones.
+
+A separate mixed-writer test compared two simultaneous Go and Rust lists against serial Go reads, including all four committed audit links and jobs. The visible local browser kept synthetic secrets masked, retrieved the rotated revision through the app client, and displayed its history. After Rust stopped, Go accepted the audit chain and returned the same current value. The tests cover the described local profile and do not qualify the extra expansion limits as equivalent to Go.

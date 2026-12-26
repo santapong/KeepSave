@@ -39,7 +39,7 @@ pub(crate) async fn active(
     Ok(grants.is_some_and(|(scopes, keys)| lease_keys_allowed(&scopes, &keys)))
 }
 
-fn lease_keys_allowed(scopes: &[String], keys: &[String]) -> bool {
+pub(crate) fn lease_keys_allowed(scopes: &[String], keys: &[String]) -> bool {
     let unrestricted = scopes
         .iter()
         .any(|scope| scope == "read" || scope == "read:*");

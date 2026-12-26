@@ -8,6 +8,8 @@ SELECT current_user = session_user
    AND NOT has_any_column_privilege($1::text::name, 'public.session_tokens', 'INSERT,UPDATE')
    AND NOT has_table_privilege($1::text::name, 'public.session_tokens', 'DELETE,TRUNCATE')
    AND NOT has_schema_privilege('keepsave_revoke', 'CREATE')
+   AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace
+                   WHERE nspname='keepsave_secret' AND has_schema_privilege(oid,'USAGE'))
    AND has_schema_privilege('keepsave_revoke', 'USAGE')
    AND has_schema_privilege('public', 'USAGE')
    AND has_function_privilege('keepsave_revoke.lock_targets(uuid,uuid,uuid)', 'EXECUTE')

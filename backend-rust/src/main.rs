@@ -2,10 +2,14 @@ mod agent_status;
 mod audit_chain;
 mod embed;
 mod http;
+mod local_writer;
 mod metadata;
+mod project_access;
 mod project_metadata;
+mod secret_reads;
 mod session_auth;
 mod session_writer;
+mod vault_crypto;
 
 use axum::{Json, Router, http::StatusCode, middleware, response::IntoResponse, routing::get};
 use serde_json::json;
@@ -29,6 +33,7 @@ struct AppState {
     embed_limit: Arc<embed::PeerLimiter>,
     writer: Option<Arc<session_writer::SessionWriter>>,
     project_metadata: bool,
+    vault: Option<Arc<secret_reads::Vault>>,
 }
 
 fn health(state: &AppState, ready: bool) -> serde_json::Value {
@@ -59,17 +64,24 @@ async fn readiness(
             None => true,
         };
         let metadata_ready = !state.project_metadata || project_metadata::ready(&state.pool).await;
-        Some((writer_ready, metadata_ready))
+        let vault_ready = match &state.vault {
+            Some(vault) => vault.ready().await,
+            None => true,
+        };
+        Some((writer_ready, metadata_ready, vault_ready))
     };
     match tokio::time::timeout(Duration::from_secs(2), check).await {
-        Ok(Some((true, true))) => (StatusCode::OK, Json(health(&state, true))),
-        Ok(Some((writer_ready, metadata_ready))) => {
+        Ok(Some((true, true, true))) => (StatusCode::OK, Json(health(&state, true))),
+        Ok(Some((writer_ready, metadata_ready, vault_ready))) => {
             let mut status = json!({"status":"unavailable", "database":"connected"});
             if !writer_ready {
                 status["session_revocation"] = "unavailable".into();
             }
             if !metadata_ready {
                 status["project_metadata"] = "unavailable".into();
+            }
+            if !vault_ready {
+                status["secret_reads"] = "unavailable".into();
             }
             (StatusCode::SERVICE_UNAVAILABLE, Json(status))
         }
@@ -141,6 +153,10 @@ async fn run() -> Result<(), &'static str> {
     if project_metadata && !reads {
         return Err("project metadata requires authenticated reads");
     }
+    let secret_reads = feature("KEEPSAVE_RUST_SECRET_READS")?;
+    if secret_reads && !project_metadata {
+        return Err("secret reads require project metadata");
+    }
     let writes = feature("KEEPSAVE_RUST_SESSION_REVOCATION")?;
     if writes && !reads {
         return Err("session revocation requires authenticated reads");
@@ -152,12 +168,17 @@ async fn run() -> Result<(), &'static str> {
     } else {
         None
     };
+    let zone = env::var("KEEPSAVE_RUST_RESPONSE_TIMEZONE").unwrap_or_else(|_| "UTC".into());
+    let vault = if secret_reads {
+        Some(Arc::new(secret_reads::Vault::load(&options, &zone).await?))
+    } else {
+        None
+    };
     let options = options.options([
         ("statement_timeout", "2000"),
         ("lock_timeout", "1000"),
         ("default_transaction_read_only", "on"),
     ]);
-    let zone = env::var("KEEPSAVE_RUST_RESPONSE_TIMEZONE").unwrap_or_else(|_| "UTC".into());
     let pool = PgPoolOptions::new()
         .after_connect(move |conn, _| {
             let zone = zone.clone();
@@ -180,6 +201,7 @@ async fn run() -> Result<(), &'static str> {
         started: Instant::now(),
         writer,
         project_metadata,
+        vault,
         embed_limit: Arc::new(embed::PeerLimiter::default()),
     };
     let limits = Arc::new(embed::PeerLimiter::new(100, Duration::from_secs(1), 200));
@@ -203,6 +225,11 @@ async fn run() -> Result<(), &'static str> {
     };
     let app = if project_metadata {
         app.merge(project_metadata::routes())
+    } else {
+        app
+    };
+    let app = if secret_reads {
+        app.merge(secret_reads::routes())
     } else {
         app
     };

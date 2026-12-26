@@ -1,4 +1,4 @@
-//! Tracked RS256 authentication shared by metadata reads and session revocation.
+//! RS256 admission. Only the current-value routes can consume leased agents.
 use axum::{
     Json,
     http::{HeaderMap, HeaderValue, StatusCode, header},
@@ -21,6 +21,23 @@ pub(crate) struct Human {
     pub(crate) public_key: Vec<u8>,
 }
 
+pub(crate) enum Identity {
+    Human(Human),
+    Agent(Agent),
+}
+
+pub(crate) struct Agent {
+    pub user_id: Uuid,
+    pub jti: String,
+    pub lease_id: Option<Uuid>,
+    pub project_id: Option<Uuid>,
+    pub environment: Option<String>,
+    pub keys: Vec<String>,
+    pub expires: i64,
+    pub kid: String,
+    pub public_key: Vec<u8>,
+}
+
 #[derive(Deserialize)]
 struct Claims {
     user_id: Uuid,
@@ -30,6 +47,9 @@ struct Claims {
     sid: Option<String>,
     jti: Option<String>,
     lease_id: Option<Uuid>,
+    project_id: Option<Uuid>,
+    env: Option<String>,
+    secret_keys: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy)]
@@ -43,6 +63,8 @@ pub(crate) enum ApiError {
     NotFound,
     Reauthentication,
     Storage,
+    NotEnrolled,
+    InvalidInput,
     Internal,
 }
 
@@ -61,6 +83,11 @@ impl IntoResponse for ApiError {
                 "agent token not permitted for this operation",
             ),
             Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal error"),
+            Self::InvalidInput => (StatusCode::BAD_REQUEST, "request was invalid"),
+            Self::NotEnrolled => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "project requires vault enrollment",
+            ),
             Self::Storage => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "service temporarily unavailable",
@@ -70,7 +97,8 @@ impl IntoResponse for ApiError {
         let code = match self {
             Self::Internal => Some("INTERNAL"),
             Self::Forbidden => Some("FORBIDDEN"),
-            Self::Storage => Some("SERVICE_UNAVAILABLE"),
+            Self::Storage | Self::NotEnrolled => Some("SERVICE_UNAVAILABLE"),
+            Self::InvalidInput => Some("INVALID_INPUT"),
             Self::NotFound => Some("NOT_FOUND"),
             Self::Reauthentication => Some("UNAUTHORIZED"),
             _ => None,
@@ -91,6 +119,17 @@ pub(crate) async fn authenticate(
     pool: &PgPool,
     headers: &HeaderMap,
 ) -> Result<(Human, Transaction<'static, Postgres>), ApiError> {
+    let (caller, tx) = identity(pool, headers).await?;
+    match caller {
+        Identity::Human(human) => Ok((human, tx)),
+        Identity::Agent(_) => Err(ApiError::AgentForbidden),
+    }
+}
+
+pub(crate) async fn identity(
+    pool: &PgPool,
+    headers: &HeaderMap,
+) -> Result<(Identity, Transaction<'static, Postgres>), ApiError> {
     let header = headers
         .get(header::AUTHORIZATION)
         .filter(|value| !value.as_bytes().is_empty())
@@ -146,7 +185,20 @@ pub(crate) async fn authenticate(
                 return Err(ApiError::Invalid);
             }
         }
-        return Err(ApiError::AgentForbidden);
+        return Ok((
+            Identity::Agent(Agent {
+                user_id: claims.user_id,
+                jti: claims.jti.unwrap_or_default(),
+                project_id: claims.project_id,
+                lease_id: claims.lease_id,
+                environment: claims.env.filter(|s| !s.is_empty()),
+                keys: claims.secret_keys.unwrap_or_default(),
+                expires: claims.exp,
+                kid,
+                public_key,
+            }),
+            tx,
+        ));
     }
     let sid = claims.sid.as_deref().ok_or(ApiError::Invalid)?;
     if claims.token_type != "human" || claims.user_id.is_nil() || claims.jti.as_deref() != Some(sid)
@@ -178,14 +230,14 @@ pub(crate) async fn authenticate(
     }
 
     Ok((
-        Human {
+        Identity::Human(Human {
             user_id: claims.user_id,
             session_id,
             token_hash,
             expiry,
             kid,
             public_key,
-        },
+        }),
         tx,
     ))
 }
