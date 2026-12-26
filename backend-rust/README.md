@@ -93,9 +93,62 @@ KEEPSAVE_RUST_SECRET_PROXY=1 KEEPSAVE_RUST_PUBLIC_PORT=18080 \
 KEEPSAVE_API_PROXY=http://127.0.0.1:8080 npm run dev -- --host 127.0.0.1
 ```
 
-The independent Vite switch selects only the two canonical body-free GETs. It forwards the selected credential, a supported environment and the list resolution option. It refuses redirects and never retries an audited read against Go. Enable `KEEPSAVE_RUST_PROJECT_PROXY=1` separately for detail and history metadata. Go retains login, historical values, batch reads, restore and vault mutations.
+The independent Vite switch selects only the two canonical body-free GETs. It forwards the selected credential, a supported environment and the list resolution option. It refuses redirects and never retries an audited read against Go. Enable `KEEPSAVE_RUST_PROJECT_PROXY=1` separately for detail and history metadata. The independent batch and historical routes are described below. Go retains login, restore and vault mutations.
 
 To roll back, unset `KEEPSAVE_RUST_SECRET_PROXY` and restart Vite against Go. Drain Rust and restart it without `KEEPSAVE_RUST_SECRET_READS`, its master-key file setting and its dedicated vault connection. Verify Go startup against the committed audit chain and read a known synthetic entry. No data rewrite is required. Existing audit events and jobs must remain intact.
+
+## Batch and historical secret values
+
+These are independent extensions to the [current-value profile](#current-secret-values). Both are disabled by default. Each requires `KEEPSAVE_RUST_SECRET_READS=1` and its prerequisites. Go continues to own vault changes, including restore.
+
+| Route | Rust server switch | Vite development switch |
+| --- | --- | --- |
+| `POST /api/v1/projects/{id}/secrets/batch` | `KEEPSAVE_RUST_BATCH_READS=1` | `KEEPSAVE_RUST_BATCH_PROXY=1` |
+| `GET /api/v1/projects/{id}/secrets/{secretId}/versions/{version}` | `KEEPSAVE_RUST_HISTORICAL_READS=1` | `KEEPSAVE_RUST_HISTORICAL_PROXY=1` |
+
+### Batch behavior
+
+The [batch handler](src/secret_reads/batch.rs) accepts a JSON object with an environment and 1–100 names, counted before deduplication. Use UTF-8 JSON with unique field names, up to 1 MiB. A name must be 1–255 bytes and contain no whitespace, control characters or equals sign. For example, a client might request
+
+```json
+{"environment":"alpha","keys":["DB_HOST","DB_PORT","DB_HOST"]}
+```
+
+The response contains `secrets` and `missing_keys`. Each list keeps first-occurrence order. Deleted, absent and out-of-scope names share the missing list. This operation returns raw current values without expanding references. A valid lease permits batch access within its signed scope and current parent grant. API-key names use the current grant after lock acquisition. Access and credential deadlines are checked before reading each row.
+
+One transaction records each admitted unique value once. The 4 MiB limit includes Go's internal record fields and the complete encoded envelope with missing names. Size, decryption or event failure rolls back the batch. Keep keys and returned values out of request and error logs.
+
+### Historical behavior and database access
+
+Historical reads require an authorized human session or a project API key whose current read scope includes the live entry. Leased agents cannot retrieve previous values. Request a positive revision number. A successful response is the bare vault record with the requested revision and value, the live entry's timestamps and environment, and `deleted: false`. The historical key is selected by the revision's key ID, including after rotation. The read event and local job also identify that revision. A deleted secret or a nonexistent revision cannot return a value.
+
+Batch reads require no new database grants. For historical reads, have the trusted schema owner install the [revision function](sql/historical-read-grants.sql) once after the current-value grants, using the dedicated vault login. For example, from this directory against the selected disposable database, run
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -v vault=vault_reader -f sql/historical-read-grants.sql
+```
+
+The function selects one revision for an active project and a live secret. Its caller can request retained encrypted envelopes, so the vault login and master key together are highly privileged. The metadata reader must lack EXECUTE. Startup checks the historical privilege against the selected profile. A mismatch at runtime makes `/readyz` unavailable. Drain instances that share the login before changing the grant.
+
+### Local client and rollback
+
+The [frontend client](../frontend/src/api/client.ts) exports `readSecretBatch` and `readSecretVersion`. Both require an explicit call. Opening the history panel continues to request only metadata. Use a trusted loopback port and the relative app API base. To exercise both routes through Vite, start it from the frontend directory with
+
+```sh
+KEEPSAVE_RUST_BATCH_PROXY=1 KEEPSAVE_RUST_HISTORICAL_PROXY=1 \
+KEEPSAVE_RUST_PUBLIC_PORT=18080 KEEPSAVE_API_PROXY=http://127.0.0.1:8080 \
+npm run dev -- --host 127.0.0.1
+```
+
+The proxy requires canonical UUIDs, positive decimal versions and same-origin local requests. Batch forwarding requires a single Content-Length of 1–1,048,576 bytes and unencoded `application/json`, optionally with a UTF-8 charset. The proxy rejects chunked bodies, redirects and noncanonical routes. It never retries a failed read against Go. The selected backend may already have committed a read even if the response was lost.
+
+To roll back, unset the corresponding proxy switches and restart Vite against Go. Drain Rust before disabling its historical switch. A current-only or batch-only vault login must also lose the historical execution right. For the example login, the schema owner can toggle that specific grant without dropping data or changing keys.
+
+```sql
+REVOKE EXECUTE ON FUNCTION keepsave_secret.read_revision(uuid,uuid,bigint) FROM vault_reader;
+```
+
+To re-enable history, use `GRANT EXECUTE` on the same function to the dedicated login and enable the matching server flag before bringing it back online. Verify readiness and Go's audit-chain check. Keep the original read receipts.
 
 ## Session revocation and logout
 
@@ -209,7 +262,7 @@ Build the reference server from the same checkout. Supply PG_BIN, KEEPSAVE_RUST_
 ```sh
 (cd backend && CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$KEEPSAVE_GO_TEST_BINARY" ./cmd/server)
 unshare --user --map-current-user --net --keep-caps sh -ec \
-  'ip link set lo up; exec python3 -m robot --outputdir "$1" backend-rust/tests/auth_parity.robot backend-rust/tests/revocation_parity.robot backend-rust/tests/metadata_parity.robot backend-rust/tests/secret_read_parity.robot' \
+  'ip link set lo up; exec python3 -m robot --outputdir "$1" backend-rust/tests/auth_parity.robot backend-rust/tests/revocation_parity.robot backend-rust/tests/metadata_parity.robot backend-rust/tests/secret_read_parity.robot backend-rust/tests/batch_history_parity.robot' \
   parity "$REPORT_DIR"
 ```
 
@@ -220,6 +273,8 @@ The [revocation suite](tests/revocation_parity.robot) clones the seeded database
 The [metadata suite](tests/metadata_parity.robot) uses the same Go-migrated database for both servers. It compares HTTP status and complete parsed JSON against Go and checks the expected outcomes independently. It covers every organization role, credential precedence, scoped keys, deleted history, a 101-revision Go journal, a separate synthetic tombstone with no actor, missing and excessive privileges, outage and recovery. For concurrent checks it observes both requests blocked on the same subject in PostgreSQL before changing authority. The revocation suite also enables both features together on cloned state, revokes a login, and tests both readers with the revoked login and a surviving sibling.
 
 The [current secret read suite](tests/secret_read_parity.robot) clones the seeded database before comparison, including rotation, deleted entries and a deliberately invalid synthetic revision. It compares status, parsed JSON, chain links, audit details and queued job payloads. Error checks include failed final-row inserts, expired credentials during an audit wait, inaccessible references and database loss. Concurrent Go and Rust lists share one database and are checked against serial Go reads. The suite restarts Go on the Rust database to verify the final chain. Reports contain counts and outcomes. Keep raw request bodies, key files and values out of diagnostic output.
+
+The [batch and historical suite](tests/batch_history_parity.robot) extends the same isolated fixtures. It verifies both switches separately and together, then compares status, complete parsed JSON, the audit chain and outbox jobs. It covers the 100-key and 4 MiB limits, pre-rotation reads, hidden or deleted entries, credential changes during lock waits, and rollback when decryption or event insertion fails. The suite restores ordinary current-read grants and verifies Go accepts the chain at restart.
 
 ## Public milestone on 3 December 2026
 
@@ -257,3 +312,16 @@ KeepSave #225 first passed the two-way encryption tests at `034643d`. The final 
 All 246 current-value request pairs matched on HTTP status and parsed JSON. Each run included eight comparisons with an observed lock wait. Two issues fixed during review now have regression tests. When an API key expired during an audit wait, Rust initially returned an extra row. Go also replaced each malformed byte of a quoted import separately, which affected string and size accounting. The corrected behavior passed in both time zones.
 
 A separate mixed-writer test compared two simultaneous Go and Rust lists against serial Go reads, including all four committed audit links and jobs. The visible local browser kept synthetic secrets masked, retrieved the rotated revision through the app client, and displayed its history. After Rust stopped, Go accepted the audit chain and returned the same current value. The tests cover the described local profile and do not qualify the extra expansion limits as equivalent to Go.
+
+## Batch and historical verification, 26 December 2026
+
+KeepSave #226 used Rust 1.99.1, Go 1.27.3, Robot Framework 7.4.2 and PostgreSQL 16.16 on private loopback. The reference Go backend tree remained unchanged. The following counts cover HTTP status and complete parsed JSON on the two new routes. Redirects and the pre-existing route regressions are counted separately from those pairs.
+
+| Time zone | Full Robot suite | Batch pairs | Historical pairs | Read events and jobs per server |
+| --- | ---: | ---: | ---: | ---: |
+| Asia/Bangkok | 90/90 | 100 | 66 | 157 each |
+| UTC | 90/90 | 100 | 66 | 157 each |
+
+All 332 paired requests matched. Each run checked seven pairs with observed lock waits, a batch of 100 distinct secrets, rollback on a failed final event, and revisions before and after rotation. Regression cases cover repeated JSON fields containing null elements, Unicode field spelling and changes to the active API key's permitted names while a batch waits. The input comparison is scoped to bounded UTF-8 JSON. Do not rely on identical handling of ill-formed Unicode or oversized bodies.
+
+The visible development app fetched only metadata when opening history. Explicit client calls returned ordered batch data and the requested values for revisions 1, 2 and 3. The test found no synthetic value in local or session storage. After disabling both features and revoking the historical grant, current reads still worked. Go restarted on the same database, accepted the audit chain and served both original routes. These were synthetic local checks. Deployment and production key custody require separate review.

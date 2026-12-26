@@ -65,6 +65,7 @@ function isolateProxyEnv(t) {
   const names = [
     'KEEPSAVE_API_PROXY', 'KEEPSAVE_RUST_PUBLIC_PROXY', 'KEEPSAVE_RUST_PUBLIC_PORT',
     'KEEPSAVE_RUST_SESSION_PROXY', 'KEEPSAVE_RUST_PROJECT_PROXY', 'KEEPSAVE_RUST_SECRET_PROXY',
+    'KEEPSAVE_RUST_BATCH_PROXY', 'KEEPSAVE_RUST_HISTORICAL_PROXY',
   ]
   const saved = names.map((name) => process.env[name])
   t.after(() => names.forEach((name, index) => {
@@ -504,8 +505,156 @@ test('current secret reads use their own switch, filter inputs and never replay'
   }
 })
 
+test('batch and historical value reads are independently gated, bounded and never replayed', { timeout: 30_000 }, async t => {
+  isolateProxyEnv(t)
+  const project = '/api/v1/projects/11111111-1111-4111-a111-111111111111'
+  const list = project + '/secrets'
+  const item = list + '/22222222-2222-4222-a222-222222222222'
+  const history = item + '/versions'
+  const version = history + '/17'
+  const batch = list + '/batch'
+  const body = ' { "environment": "alpha", "keys": ["THREE","หนึ่ง","THREE"] }\n'
+  const go = await marker('go')
+  t.after(() => close(go.server))
+  let fault
+  const rust = await marker('rust', (req, res) => {
+    if (fault === 'lost') return res.destroy()
+    if (fault === 'redirect') return res.writeHead(307, { location: 'http://127.0.0.1:' + go.port + batch }).end()
+    if (fault === 'empty') return res.writeHead(204).end()
+    res.setHeader('cache-control', 'public')
+    res.setHeader('set-cookie', 'do-not-forward=1')
+    if (req.headers['x-api-key'] === 'denied') return res.writeHead(403).end('denied')
+    if (!req.headers.authorization && !req.headers['x-api-key']) return res.writeHead(401).end('missing')
+    res.end('rust')
+  })
+  t.after(() => close(rust.server))
+  process.env.KEEPSAVE_API_PROXY = 'http://127.0.0.1:' + go.port
+  process.env.KEEPSAVE_RUST_PUBLIC_PORT = String(rust.port)
+
+  for (const [batches, versions] of [[false, false], [true, false], [false, true], [true, true]]) {
+    const combined = batches && versions
+    process.env.KEEPSAVE_RUST_BATCH_PROXY = batches ? '1' : '0'
+    process.env.KEEPSAVE_RUST_HISTORICAL_PROXY = versions ? '1' : '0'
+    process.env.KEEPSAVE_RUST_PROJECT_PROXY = combined ? '1' : '0'
+    process.env.KEEPSAVE_RUST_SECRET_PROXY = combined ? '1' : '0'
+    const vite = await viteMiddleware()
+    let dev
+    try {
+      dev = await listen(vite.middlewares)
+      const port = dev.address().port
+      for (const path of [project, list, item, history]) {
+        assert.equal((await send(port, path)).text, combined ? 'rust' : 'go')
+      }
+      for (const [method, path] of [
+        ['POST', list], ['PUT', item], ['DELETE', item], ['POST', version + '/restore'],
+        ['POST', version], ['HEAD', version], ['GET', project + '/env-export'],
+      ]) {
+        await send(port, path, method)
+        assert.equal(go.requests.at(-1).path, path)
+        assert.equal(go.requests.at(-1).method, method)
+      }
+      const headers = { ...fixtureHeaders, origin: 'http://127.0.0.1:' + port, 'content-type': 'application/json; charset=UTF-8' }
+      for (const [enabled, method, path, payload] of [
+        [batches, 'POST', batch, body], [versions, 'GET', version, ''],
+      ]) {
+        if (!enabled) {
+          assert.equal((await send(port, path, method, payload, { headers })).text, 'go')
+          assert.equal(go.requests.at(-1).body, payload)
+          continue
+        }
+        const goCount = go.requests.length
+        for (const [input, credential, status] of [
+          [headers, 'x-api-key', 200],
+          [{ ...headers, 'x-api-key': '' }, 'authorization', 200],
+          [{ ...headers, 'x-api-key': 'denied' }, 'x-api-key', 403],
+          [{ 'content-type': 'application/json', cookie: headers.cookie }, undefined, 401],
+        ]) {
+          const result = await send(port, path + '?token=drop&environment=UAT&environment=prod&resolve=true',
+            method, payload, { headers: input })
+          assert.equal(result.status, status)
+          assert.equal(result.headers['cache-control'], 'no-store')
+          assert.equal(result.headers['set-cookie'], undefined)
+          const actual = rust.requests.at(-1)
+          assert.equal(actual.path, path + '?environment=UAT')
+          assert.equal(actual.method, method)
+          assert.equal(actual.body, payload)
+          assert.equal(actual.headers['content-type'], payload ? 'application/json' : undefined)
+          assert.equal(actual.headers['content-length'], payload ? String(Buffer.byteLength(body)) : undefined)
+          for (const key of [...Object.keys(fixtureHeaders), 'origin']) {
+            assert.equal(actual.headers[key], key === credential ? input[key] : undefined)
+          }
+        }
+
+        const before = rust.requests.length
+        for (const invalid of [
+          path + '/', path.replace('secrets', 's%65crets'), path.replace('/secrets/', '/secrets//'),
+          path.replace('/secrets/', '%2Fsecrets/'), path.replace('11111111', 'bad'),
+        ]) {
+          assert.equal((await send(port, invalid, method, payload, { headers })).status, 404)
+        }
+        for (const [change, status] of [
+          [{ origin: 'https://other.example' }, 403], [{ host: 'other.localhost' }, 403],
+          [{ 'sec-fetch-site': 'cross-site' }, 403], [{ 'x-api-key': ['a', 'b'] }, 400],
+          [{ authorization: ['Bearer one', 'Bearer two'] }, 400],
+          [{ authorization: 'Basic synthetic', 'x-api-key': '' }, 401],
+        ]) {
+          assert.equal((await send(port, path, method, payload, { headers: { ...headers, ...change } })).status, status)
+        }
+        assert.equal((await send(port, path + '?environment=uat%26leak', method, payload, { headers })).status, 400)
+        if (method === 'GET') {
+          assert.equal((await send(port, version, 'GET', body, { headers })).status, 400)
+          for (const revision of ['0', '01', '+1', '-1', '1.5', '9223372036854775808', '%31']) {
+            assert.equal((await send(port, history + '/' + revision)).status, 404)
+          }
+          assert.equal((await send(port, version.replace('22222222', 'bad'))).status, 404)
+          assert.equal(rust.requests.length, before)
+          assert.equal((await send(port, history + '/9223372036854775807')).status, 200)
+        } else {
+          assert.equal((await send(port, batch, 'POST', '', { headers })).status, 400)
+          for (const [change, data, status] of [
+            [{ 'transfer-encoding': 'chunked' }, '', 400], [{ 'content-type': 'text/plain' }, body, 415],
+            [{ 'content-encoding': 'gzip' }, body, 415], [{ 'content-length': String((1 << 20) + 1) }, '', 413],
+          ]) {
+            assert.equal((await send(port, batch, 'POST', data, { headers: { ...headers, ...change } })).status, status)
+          }
+          assert.equal(rust.requests.length, before)
+          const limit = body + ' '.repeat((1 << 20) - Buffer.byteLength(body))
+          assert.equal((await send(port, batch, 'POST', limit, { headers })).status, 200)
+          assert.ok(rust.requests.at(-1).body === limit)
+        }
+        for (const mode of ['lost', 'redirect', 'empty']) {
+          fault = mode
+          const count = rust.requests.length
+          const result = await send(port, path, method, payload, { headers })
+          assert.equal(result.status, 502)
+          assert.equal(result.headers.location, undefined)
+          assert.equal(result.headers['cache-control'], 'no-store')
+          assert.equal(rust.requests.length, count + 1)
+        }
+        fault = undefined
+        assert.equal(go.requests.length, goCount)
+      }
+      if (combined) {
+        await close(rust.server)
+        const count = go.requests.length
+        assert.equal((await send(port, batch, 'POST', body, { headers })).status, 502)
+        assert.equal((await send(port, version)).status, 502)
+        assert.equal(go.requests.length, count)
+      }
+    } finally {
+      await close(dev)
+      await vite.close()
+    }
+  }
+})
+
 test('invalid Rust proxy selection or port fails setup', { timeout: 15_000 }, async t => {
   isolateProxyEnv(t)
+  for (const name of ['KEEPSAVE_RUST_BATCH_PROXY', 'KEEPSAVE_RUST_HISTORICAL_PROXY']) {
+    process.env[name] = 'yes'
+    await assert.rejects(viteMiddleware(), new RegExp(name + ' must be 0 or 1'))
+    delete process.env[name]
+  }
   process.env.KEEPSAVE_RUST_SECRET_PROXY = 'true'
   await assert.rejects(viteMiddleware(), /KEEPSAVE_RUST_SECRET_PROXY must be 0 or 1/)
   delete process.env.KEEPSAVE_RUST_SECRET_PROXY

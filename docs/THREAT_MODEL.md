@@ -135,7 +135,7 @@ The project Vite switch sends only the selected credential to the configured loo
 | Spoofing and elevation of privilege | Verify the selected credential and recheck current authority after the wait in `backend-rust/src/project_metadata.rs:74` and `backend-rust/src/project_access/key.rs:65`. Robot changes membership, sessions and key grants while both readers are blocked. |
 | Tampering and repudiation | The reader lacks mutation grants. `backend-rust/sql/check-project-metadata.sql:1` checks effective privileges. Robot compares the audit head and event counts around reads. Reading metadata is not an audited mutation. |
 | Information disclosure | Limit key lookup to the presented digest in `backend-rust/sql/project-metadata-grants.sql:17` and revision output to the fields in `backend-rust/src/project_metadata.rs:134`. Verify the selected credential and trusted local origin at `frontend/vite.config.ts:88`. |
-| Denial of service | The per-peer limiter, bounded body inspection at `backend-rust/src/project_access/key.rs:183` and transaction timeouts at `backend-rust/src/project_access.rs:71` limit work. The exclusive project lock still serializes competing readers. |
+| Denial of service | The per-peer limiter, bounded body inspection at `backend-rust/src/project_access/key.rs:190` and transaction timeouts at `backend-rust/src/project_access.rs:71` limit work. The exclusive project lock still serializes competing readers. |
 
 ## Rust current secret reads (local opt-in)
 
@@ -143,11 +143,22 @@ KeepSave #225 widens the local trust boundary. With the current-value switch ena
 
 | STRIDE threat | Design and required check |
 | --- | --- |
-| Spoofing and privilege elevation | Enforce current session, role, API key or leased-agent authority under ordered locks. Compare denied, revoked and narrowed grants before any secret is returned. See `backend-rust/src/secret_reads/authority.rs:89`. |
+| Spoofing and privilege elevation | Enforce current session, role, API key or leased-agent authority under ordered locks. Compare denied, revoked and narrowed grants before any secret is returned. See `backend-rust/src/secret_reads/authority.rs:101`. |
 | Tampering | Use the existing AES-256-GCM envelopes, the revision's own wrapped key and the matching project. Reject invalid envelopes. Test both language directions on synthetic data before implementing HTTP reads. See `backend-rust/src/vault_crypto.rs:26`. |
 | Repudiation | Each admitted value requires its own atomic audit-chain and outbox event. Check rollback on failure and verify the chain with Go after Rust commits. See `backend-rust/src/secret_reads/events.rs:6`. |
 | Disclosure | Keep values out of errors, logs, caches, redirects and test reports. Restrict private key files. Clear decrypted buffers on drop where possible. A delivered response and runtime copies cannot be recalled or guaranteed erased. See `backend-rust/sql/secret-read-grants.sql:68`. |
 | Denial of service | Bound transaction waits, the raw collection size and reference expansion. A busy reader can hold the project or audit lock. Keep ingress local. See `backend-rust/src/secret_reads/resolve.rs:78`. |
+
+## Rust batch and historical reads (local opt-ins)
+
+KeepSave #226 extends the trusted value service in two independent steps. The batch endpoint reads current values with the existing role. Historical retrieval widens the database boundary to retained ciphertext, including keys predating rotation. Install its additional function only for the historical profile. Require the existing Go-migrated journal, synthetic inputs for qualification and the same private master-key handling as current reads.
+
+| STRIDE threat | Control and required evidence |
+| --- | --- |
+| Spoofing and elevation | Require editor or stronger and current scoped authority. Leased agents may read a batch within scope. They cannot retrieve historical values. Test initial denials and access changes during waits. See `backend-rust/src/secret_reads/authority.rs:101`. |
+| Information disclosure | Collapse hidden names into missing keys. Read a historical revision only for a live secret in the authenticated project. Check tombstones, other tenants, limited keys and revoked grants. Keep names and values out of request diagnostics. See `backend-rust/sql/historical-read-grants.sql:4`. |
+| Tampering and repudiation | Authenticate both encryption layers with the revision's own key. Record the requested revision, including after rotation. Verify rollback on a failed read or failed event and Go's chain check at restart. See `backend-rust/src/secret_reads.rs:154`. |
+| Denial of service | Bound batch input, key count and encoded result including missing names. Deduplicate before reading. The development proxy must never replay an audited request or follow an upstream redirect. See `backend-rust/src/secret_reads.rs:421`. |
 
 ## Rust session revocation and logout (local opt-in)
 

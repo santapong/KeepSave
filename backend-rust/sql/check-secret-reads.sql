@@ -33,6 +33,14 @@ SELECT current_user=session_user
    AND has_function_privilege('keepsave_metadata.presented_key(text)','EXECUTE')
    AND has_function_privilege('keepsave_secret.current_session(uuid,uuid,text,timestamptz)','EXECUTE')
    AND has_function_privilege('keepsave_secret.lock_agent(uuid,uuid,uuid,uuid,text)','EXECUTE')
+   -- Current-only installations need no historical function. A login that
+   -- can execute it must be used only with the historical profile.
+   AND COALESCE(has_function_privilege(
+       to_regprocedure('keepsave_secret.read_revision(uuid,uuid,bigint)'), 'EXECUTE'
+   ), false) = $2::boolean
+   AND NOT COALESCE(has_function_privilege(
+       $1::text::name, to_regprocedure('keepsave_secret.read_revision(uuid,uuid,bigint)'), 'EXECUTE'
+   ), false)
    AND has_table_privilege('keepsave_secret.current_values','SELECT')
    AND has_table_privilege('keepsave_secret.entries','SELECT')
    AND has_table_privilege('keepsave_secret.audit_entries','INSERT')

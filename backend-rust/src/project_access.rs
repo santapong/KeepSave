@@ -2,7 +2,7 @@
 mod key;
 use crate::{http::parse_uuid, session_auth::ApiError};
 use axum::http::StatusCode;
-pub(crate) use key::{ApiKey, ReadScope, query_value};
+pub(crate) use key::{ApiKey, ReadScope, json_environment, query_value};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 pub(crate) const MISSING_PROJECT: ApiError =

@@ -5,12 +5,17 @@ use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::HIDDEN;
+use super::Target;
 use crate::{
     agent_status::lease_keys_allowed,
     project_access::{ApiKey, Project, ReadScope, Tx},
     session_auth::{Agent, ApiError, Human, Identity, identity},
 };
+
+pub(super) enum Agents {
+    Allowed,
+    Forbidden,
+}
 
 pub(super) enum Principal {
     Session(Human),
@@ -45,7 +50,11 @@ fn lease_scope(project_id: Uuid, environment: Option<String>, keys: &[String]) -
 }
 
 impl Principal {
-    pub async fn authenticate(pool: &PgPool, headers: &HeaderMap) -> Result<Self, ApiError> {
+    pub async fn authenticate(
+        pool: &PgPool,
+        headers: &HeaderMap,
+        agents: Agents,
+    ) -> Result<Self, ApiError> {
         if let Some(key) = headers.get("x-api-key").filter(|v| !v.is_empty()) {
             return ApiKey::authenticate(pool, key.as_bytes())
                 .await
@@ -55,6 +64,9 @@ impl Principal {
         tx.commit().await.map_err(|_| ApiError::Storage)?;
         match identity {
             Identity::Human(human) => Ok(Self::Session(human)),
+            Identity::Agent(_) if matches!(agents, Agents::Forbidden) => {
+                Err(ApiError::AgentForbidden)
+            }
             Identity::Agent(agent) => {
                 let project = agent.project_id.ok_or(ApiError::Invalid)?;
                 if project.is_nil()
@@ -90,17 +102,14 @@ impl Principal {
         &self,
         tx: &mut Tx,
         project: &Project,
-        individual: bool,
+        target: &Target,
     ) -> Result<Grant, ApiError> {
-        let denied = if individual {
-            HIDDEN
-        } else {
-            ApiError::Forbidden
-        };
-        let missing = if individual {
-            HIDDEN
-        } else {
-            ApiError::NotFound
+        let denied = target.denied();
+        // Go wraps a failed authority lookup for a historical value as a
+        // policy denial. Collection requests propagate a missing row.
+        let missing = match target {
+            Target::Historical(..) => denied,
+            _ => target.not_found(),
         };
         let (session, key) = match self {
             Self::Session(h) => (Some(h.session_id), None),
@@ -221,8 +230,8 @@ impl Principal {
                     return Err(denied);
                 }
                 if !valid || !lease_keys_allowed(&scopes, &keys) {
-                    return Err(if individual {
-                        HIDDEN
+                    return Err(if matches!(target, Target::Item(_)) {
+                        denied
                     } else {
                         ApiError::Internal
                     });

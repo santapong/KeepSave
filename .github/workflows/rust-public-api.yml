@@ -6,6 +6,8 @@ on:
       - 'backend/**'
       - 'frontend/vite.config.ts'
       - 'frontend/scripts/test-rust-public-proxy.mjs'
+      - 'frontend/src/api/client.ts'
+      - 'frontend/src/api/client.test.ts'
       - 'frontend/package*.json'
       - '.github/workflows/rust-public-api.yml'
   workflow_dispatch:
@@ -67,7 +69,8 @@ jobs:
               KEEPSAVE_PARITY_TIMEZONE="$5" PG_BIN=/usr/lib/postgresql/16/bin KEEPSAVE_GO_TEST_BINARY="$4/keepsave-go" \
               KEEPSAVE_RUST_TEST_BINARY="$PWD/target/debug/keepsave-public-api" \
               "$4/robot-venv/bin/python" -m robot --outputdir "$4/auth-parity-report/$5" \
-                tests/auth_parity.robot tests/revocation_parity.robot tests/metadata_parity.robot tests/secret_read_parity.robot
+                tests/auth_parity.robot tests/revocation_parity.robot tests/metadata_parity.robot tests/secret_read_parity.robot \
+                tests/batch_history_parity.robot
           ' sh "$(id -u)" "$(id -g)" "$HOME" "$RUNNER_TEMP" "$zone"
           done
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af
@@ -78,3 +81,4 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit
           node --test scripts/test-rust-public-proxy.mjs
+          npm test -- src/api/client.test.ts --maxWorkers=1

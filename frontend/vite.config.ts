@@ -9,7 +9,14 @@ const logoutPath = '/api/v1/auth/logout'
 const revokePath = /^\/api\/v1\/account\/sessions\/[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i
 const projectMetadata = /^\/api\/v1\/projects\/([^/]+)(?:\/secrets\/([^/]+)\/versions)?\/?$/
 const currentSecrets = /^\/api\/v1\/projects\/([^/]+)\/secrets(?:\/([^/]+))?\/?$/
+const batchSecrets = /^\/api\/v1\/projects\/([^/]+)\/secrets\/batch\/?$/
+const historicalSecret = /^\/api\/v1\/projects\/([^/]+)\/secrets\/([^/]+)\/versions\/([^/]+)\/?$/
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i
+const maxBatchBytes = 1 << 20
+
+function canonicalRevision(value: string) {
+  return /^[1-9]\d{0,18}$/.test(value) && (value.length < 19 || value <= '9223372036854775807')
+}
 
 function rustProxyEnabled(name: string) {
   const value = process.env[name]
@@ -18,12 +25,15 @@ function rustProxyEnabled(name: string) {
   throw new Error(name + ' must be 0 or 1')
 }
 
-// Current secret values require a separate opt-in from project and history metadata.
+// Each operation that can return secret values has an independent development opt-in.
 function rustDevProxy(): Plugin {
   let publicEnabled = false
   let sessionsEnabled = false
   let projectsEnabled = false
   let secretsEnabled = false
+  let batchEnabled = false
+  let historicalEnabled = false
+  const enabled = () => publicEnabled || sessionsEnabled || projectsEnabled || secretsEnabled || batchEnabled || historicalEnabled
   let port = '18080'
   return {
     name: 'keepsave-rust-dev-proxy',
@@ -34,14 +44,16 @@ function rustDevProxy(): Plugin {
       sessionsEnabled = rustProxyEnabled('KEEPSAVE_RUST_SESSION_PROXY')
       projectsEnabled = rustProxyEnabled('KEEPSAVE_RUST_PROJECT_PROXY')
       secretsEnabled = rustProxyEnabled('KEEPSAVE_RUST_SECRET_PROXY')
-      if (!publicEnabled && !sessionsEnabled && !projectsEnabled && !secretsEnabled) return
+      batchEnabled = rustProxyEnabled('KEEPSAVE_RUST_BATCH_PROXY')
+      historicalEnabled = rustProxyEnabled('KEEPSAVE_RUST_HISTORICAL_PROXY')
+      if (!enabled()) return
       port = process.env.KEEPSAVE_RUST_PUBLIC_PORT ?? '18080'
       if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) {
         throw new Error('KEEPSAVE_RUST_PUBLIC_PORT must be a port between 1 and 65535')
       }
     },
     configureServer(server) {
-      if (!publicEnabled && !sessionsEnabled && !projectsEnabled && !secretsEnabled) return
+      if (!enabled()) return
       const loopback = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
       const localHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i
       server.middlewares.use((req, res, next) => {
@@ -52,7 +64,9 @@ function rustDevProxy(): Plugin {
         let decoded = pathname
         const projectGet = projectsEnabled && req.method === 'GET'
         const secretGet = secretsEnabled && req.method === 'GET'
-        if ((sessionsEnabled || projectGet || secretGet) && pathname.includes('%')) {
+        const batchPost = batchEnabled && req.method === 'POST'
+        const historicalGet = historicalEnabled && req.method === 'GET'
+        if ((sessionsEnabled || projectGet || secretGet || batchPost || historicalGet) && pathname.includes('%')) {
           try { decoded = decodeURIComponent(pathname) }
           catch { return reject(400, 'Invalid request path') }
         }
@@ -60,10 +74,14 @@ function rustDevProxy(): Plugin {
           path => decoded === path || decoded.startsWith(path + '/'),
         )
         // Recognize slash aliases to reject them here, before Go can receive
-        // a malformed current-value request or redirect it to a different path.
-        const normalized = secretGet ? decoded.replace(/\/{2,}/g, '/') : decoded
-        const secretRoute = secretGet ? currentSecrets.exec(normalized) ?? currentSecrets.exec(pathname) : null
-        const projectRoute = secretRoute ?? (projectGet ? projectMetadata.exec(decoded) ?? projectMetadata.exec(pathname) : null)
+        // a malformed value request or redirect it to a different path.
+        const normalized = decoded.replace(/\/{2,}/g, '/')
+        const match = (pattern: RegExp) => pattern.exec(normalized) ?? pattern.exec(pathname)
+        const secretRoute = secretGet ? match(currentSecrets) : null
+        const batchRoute = batchPost ? match(batchSecrets) : null
+        const historicalRoute = historicalGet ? match(historicalSecret) : null
+        const valueRoute = secretRoute ?? batchRoute ?? historicalRoute
+        const projectRoute = valueRoute ?? (projectGet ? match(projectMetadata) : null)
         const protectedRoute = sessionRoute || !!projectRoute
         const publicRoute = publicEnabled && req.method === 'GET'
           && (pathname === '/api/docs' || /^\/api\/v1\/embed-config\/[^/\\#?]+$/.test(pathname))
@@ -84,12 +102,13 @@ function rustDevProxy(): Plugin {
         let upstreamPath = pathname
         if (protectedRoute) {
           const route = sessionRoute ? 'Session route unavailable' : 'Project route unavailable'
-          if (decoded !== pathname || (secretRoute && normalized !== pathname)) return reject(404, route)
+          if (decoded !== pathname || (projectRoute && normalized !== pathname)) return reject(404, route)
           const scheme = 'encrypted' in req.socket && req.socket.encrypted ? 'https://' : 'http://'
           const origin = req.headers.origin
           const site = req.headers['sec-fetch-site']
+          const sameSite = site === undefined || site === 'same-origin' || site === 'none'
           if (!local || (origin !== undefined && origin !== scheme + host)
-            || (secretRoute && site !== undefined && site !== 'same-origin' && site !== 'none')) {
+            || (valueRoute && (req.headersDistinct.host?.length !== 1 || !sameSite))) {
             return reject(403, sessionRoute ? 'Local session request required' : 'Local project request required')
           }
           if (sessionRoute) {
@@ -98,7 +117,7 @@ function rustDevProxy(): Plugin {
               || (req.method === 'DELETE' && revokePath.test(pathname))
             if (!allowed) return reject(404, route)
           }
-          if (hasBody || (req.headersDistinct.authorization?.length ?? 0) > 1) {
+          if ((!batchRoute && hasBody) || (req.headersDistinct.authorization?.length ?? 0) > 1) {
             return reject(400, sessionRoute ? 'Invalid session request' : 'Invalid project request')
           }
           if (projectRoute) {
@@ -106,7 +125,24 @@ function rustDevProxy(): Plugin {
             if (!uuid.test(project) || (secret && !uuid.test(secret)) || pathname.endsWith('/')) {
               return reject(404, route)
             }
-            if (secret || secretRoute) {
+            if (historicalRoute && !canonicalRevision(historicalRoute[3])) return reject(404, route)
+            if (batchRoute) {
+              // Only relay a bounded, unencoded JSON body. HTTP framing limits
+              // the stream to the declared length. Keep JSON bytes in wire order.
+              const length = Number(req.headers['content-length'] ?? 0)
+              if (req.headers['transfer-encoding'] || req.headersDistinct['content-length']?.length !== 1
+                || !Number.isSafeInteger(length) || length <= 0) {
+                return reject(400, 'Invalid batch length')
+              }
+              if (length > maxBatchBytes) return reject(413, 'Batch request too large')
+              if (req.headers['content-encoding'] !== undefined || req.headersDistinct['content-type']?.length !== 1
+                || !/^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(req.headers['content-type'] ?? '')) {
+                return reject(415, 'JSON batch required')
+              }
+              headers['Content-Type'] = 'application/json'
+              headers['Content-Length'] = String(length)
+            }
+            if (secret || valueRoute) {
               const keys = req.headersDistinct['x-api-key'] ?? []
               if (keys.length > 1) return reject(400, 'Invalid project request')
               if (keys[0]) headers['X-API-Key'] = keys[0]
@@ -144,7 +180,7 @@ function rustDevProxy(): Plugin {
         }, (reply) => {
           const status = reply.statusCode ?? 502
           if (protectedRoute && status >= 200 && status < 400
-            && status !== (req.method === 'GET' ? 200 : 204)) {
+            && status !== (req.method === 'GET' || batchRoute ? 200 : 204)) {
             reply.resume()
             return unavailable()
           }
@@ -161,7 +197,12 @@ function rustDevProxy(): Plugin {
         })
         res.on('close', () => upstream.destroy())
         upstream.on('error', unavailable)
-        upstream.end()
+        if (batchRoute) {
+          req.on('error', () => upstream.destroy())
+          req.pipe(upstream)
+        } else {
+          upstream.end()
+        }
       })
     },
   }

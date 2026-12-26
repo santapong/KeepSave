@@ -1,4 +1,4 @@
-import type { Capabilities, Session, Revision, Record as VaultRecord, Bundle, Verification, RestorePreview, RestoreSelection, RestoredRecords } from './coreTypes';
+import type { BatchRequest, BatchResponse, Capabilities, Session, Revision, Record as VaultRecord, Bundle, Verification, RestorePreview, RestoreSelection, RestoredRecords } from './coreTypes';
 import type {
   AuthResponse,
   Project,
@@ -1023,6 +1023,23 @@ export async function deleteAccessPolicy(projectId: string, policyId: string): P
 
 
 // Reliable vault metadata and encrypted recovery contracts are generated from core OpenAPI.
+// Value reads are explicit and audited. Loading a history panel must never
+// fetch the values behind the displayed revisions.
+export function readSecretBatch(project: string, { environment, keys }: BatchRequest): Promise<BatchResponse> {
+  return request<BatchResponse>(`/projects/${encodeURIComponent(project)}/secrets/batch`, {
+    method: 'POST',
+    body: JSON.stringify({ environment, keys }),
+    cache: 'no-store',
+    redirect: 'error',
+  });
+}
+
+export async function readSecretVersion(project: string, secret: string, revision: number): Promise<VaultRecord> {
+  if (!Number.isSafeInteger(revision) || revision < 1) throw new RangeError('Invalid revision number');
+  const path = `/projects/${encodeURIComponent(project)}/secrets/${encodeURIComponent(secret)}/versions/${revision}`;
+  return request<VaultRecord>(path, { method: 'GET', cache: 'no-store', redirect: 'error' });
+}
+
 export const getCapabilities = () => request<Capabilities>('/capabilities');
 export const listSecretHistory = (project: string, secret: string) => request<Revision[]>(`/projects/${encodeURIComponent(project)}/secrets/${encodeURIComponent(secret)}/versions`);
 export const restoreSecretVersion = (project: string, secret: string, revision: number, expected: number) => request<VaultRecord>(`/projects/${encodeURIComponent(project)}/secrets/${encodeURIComponent(secret)}/versions/${revision}/restore`, { method: 'POST', body: JSON.stringify({ expected_current_revision: expected }) });

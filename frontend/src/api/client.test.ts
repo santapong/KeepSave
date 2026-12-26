@@ -176,6 +176,40 @@ describe('API Client requests', () => {
 });
 
 
+describe('audited secret reads', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    localStorage.clear();
+    setToken(makeFakeJWT(3600));
+  });
+
+  it('keeps ordered batch names in JSON and sends only requested fields once', async () => {
+    const { readSecretBatch } = await import('./client');
+    const result = { secrets: [], missing_keys: ['B', 'A'] };
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => result });
+    const keys = ['B', 'A', 'B'];
+    expect(await readSecretBatch('project', { environment: 'uat', keys, ignored: 1 })).toEqual(result);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledWith('/api/v1/projects/project/secrets/batch', expect.objectContaining({
+      method: 'POST', cache: 'no-store', redirect: 'error',
+      body: JSON.stringify({ environment: 'uat', keys }),
+    }));
+  });
+
+  it('fetches only the requested historical revision and rejects ambiguous numbers', async () => {
+    const { readSecretVersion } = await import('./client');
+    const record = { revision: 2, deleted: false, environment: 'alpha' };
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => record });
+    for (const revision of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(readSecretVersion('project', 'secret', revision)).rejects.toThrow(RangeError);
+    }
+    expect(await readSecretVersion('project', 'secret', 2)).toEqual(record);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledWith('/api/v1/projects/project/secrets/secret/versions/2',
+      expect.objectContaining({ method: 'GET', cache: 'no-store', redirect: 'error' }));
+  });
+});
+
 describe('server session controls', () => {
   beforeEach(() => { localStorage.clear(); sessionStorage.clear(); vi.restoreAllMocks(); });
   it('retains identity and provider proofs when logout is unavailable', async () => {

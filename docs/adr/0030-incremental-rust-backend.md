@@ -33,3 +33,11 @@ KeepSave #225 applies the existing key hierarchy and transactional read contract
 The two current-value GETs append audit and outbox records. Use one PostgreSQL transaction and a dedicated, opt-in login. Keep the metadata role unable to select values. A separate post-response audit write could lose the trail and a remote decryption call would split authority across transactions. Check the current committed authority before selecting the exact revision, then commit before delivering any plaintext. Compare the complete JSON response and durable effects on independent copies of a Go-seeded vault. Keep historical value reads, restore and vault mutations on Go.
 
 Rollback routes future requests back to Go and preserves committed read events. No production approval is implied. The holder of the master key needs explicit operator trust, installation-level secret custody, and Security Engineer and Tech Lead review before integration.
+
+## Batch and historical values · 26 December 2026
+
+KeepSave #226 reuses the accepted vault, key-version and audit contracts in ADR-0018, ADR-0019 and ADR-0024. A batch must read unique requested names in order, check permissions for each and commit every read event together. A loop of independent HTTP reads could leave partially committed receipts. The implementation uses one locked PostgreSQL transaction. It reports absent and hidden names alike and applies the byte limit to the entire batch before commit.
+
+Historical retrieval checks current project and live secret access first. It requests exactly one project, secret and positive revision from an owner-installed database function. A grant on the raw revision and key tables would expose every retained envelope. Keep the historical grant and route separate from current reads. No new key hierarchy, payload rewrite, restore or vault mutation is involved.
+
+Confirm both behaviors against Go on identical disposable databases and check Go restart after mixed reads. Rollback routes future requests to Go, drains the affected Rust profile and removes its historical execution right before returning to a current-only configuration. Leave the journal and committed read events intact. Operator integration and production exposure still need Security Engineer and Tech Lead review.

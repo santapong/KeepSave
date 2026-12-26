@@ -102,15 +102,22 @@ impl ReadScope {
             .any(|s| s.split(':').next() == Some("read"))
     }
 
+    pub fn check_hint(&self, target: Option<&str>) -> Result<(), ApiError> {
+        if let Some(env) = &self.environment
+            && let Some(target) = target.filter(|s| !s.is_empty())
+            && !env.eq_ignore_ascii_case(target)
+        {
+            return Err(ApiError::Forbidden);
+        }
+        Ok(())
+    }
+
     pub async fn check_request(&self, request: Request) -> Result<(), ApiError> {
         if !self.allows_read() {
             return Err(ApiError::Forbidden);
         }
-        if let Some(env) = &self.environment
-            && let Some(target) = target_environment(request).await?
-            && !env.eq_ignore_ascii_case(&target)
-        {
-            return Err(ApiError::Forbidden);
+        if self.environment.is_some() {
+            self.check_hint(target_environment(request).await?.as_deref())?;
         }
         Ok(())
     }
@@ -232,7 +239,7 @@ impl<'de> Visitor<'de> for EnvironmentProbe {
     }
 }
 
-fn json_environment(body: &[u8]) -> Option<String> {
+pub(crate) fn json_environment(body: &[u8]) -> Option<String> {
     let mut decoder = serde_json::Deserializer::from_slice(body);
     let target = decoder.deserialize_map(EnvironmentProbe).ok()?;
     decoder.end().ok()?;

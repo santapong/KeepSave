@@ -25,6 +25,7 @@ pub(crate) struct Policy {
     origins: Vec<HeaderValue>,
     limits: Arc<PeerLimiter>,
     session_writes: bool,
+    batch_reads: bool,
 }
 
 impl Policy {
@@ -32,6 +33,7 @@ impl Policy {
         origins: String,
         limits: Arc<PeerLimiter>,
         session_writes: bool,
+        batch_reads: bool,
     ) -> Result<Self, &'static str> {
         let origins = origins
             .split(',')
@@ -48,6 +50,7 @@ impl Policy {
             origins,
             limits,
             session_writes,
+            batch_reads,
         })
     }
 }
@@ -68,6 +71,7 @@ pub(crate) async fn apply(
     } else if !policy.limits.allows(peer.ip()) {
         rate_limited()
     } else if !(request.method() == Method::GET
+        || (policy.batch_reads && request.method() == Method::POST)
         || (policy.session_writes && matches!(*request.method(), Method::POST | Method::DELETE)))
     {
         (StatusCode::NOT_FOUND, "404 page not found").into_response()
@@ -85,6 +89,8 @@ pub(crate) async fn apply(
             "access-control-allow-methods",
             if policy.session_writes {
                 "GET, POST, DELETE, OPTIONS"
+            } else if policy.batch_reads {
+                "GET, POST, OPTIONS"
             } else {
                 "GET, OPTIONS"
             },

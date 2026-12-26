@@ -157,6 +157,11 @@ async fn run() -> Result<(), &'static str> {
     if secret_reads && !project_metadata {
         return Err("secret reads require project metadata");
     }
+    let batch_reads = feature("KEEPSAVE_RUST_BATCH_READS")?;
+    let historical_reads = feature("KEEPSAVE_RUST_HISTORICAL_READS")?;
+    if (batch_reads || historical_reads) && !secret_reads {
+        return Err("batch and historical reads require secret reads");
+    }
     let writes = feature("KEEPSAVE_RUST_SESSION_REVOCATION")?;
     if writes && !reads {
         return Err("session revocation requires authenticated reads");
@@ -170,7 +175,9 @@ async fn run() -> Result<(), &'static str> {
     };
     let zone = env::var("KEEPSAVE_RUST_RESPONSE_TIMEZONE").unwrap_or_else(|_| "UTC".into());
     let vault = if secret_reads {
-        Some(Arc::new(secret_reads::Vault::load(&options, &zone).await?))
+        Some(Arc::new(
+            secret_reads::Vault::load(&options, &zone, historical_reads).await?,
+        ))
     } else {
         None
     };
@@ -205,7 +212,12 @@ async fn run() -> Result<(), &'static str> {
         embed_limit: Arc::new(embed::PeerLimiter::default()),
     };
     let limits = Arc::new(embed::PeerLimiter::new(100, Duration::from_secs(1), 200));
-    let policies = http::Policy::new(env::var("CORS_ORIGINS").unwrap_or_default(), limits, writes)?;
+    let policies = http::Policy::new(
+        env::var("CORS_ORIGINS").unwrap_or_default(),
+        limits,
+        writes,
+        batch_reads,
+    )?;
     let app = Router::new()
         .route("/healthz", get(liveness))
         .route("/readyz", get(readiness))
@@ -229,7 +241,7 @@ async fn run() -> Result<(), &'static str> {
         app
     };
     let app = if secret_reads {
-        app.merge(secret_reads::routes())
+        app.merge(secret_reads::routes(batch_reads, historical_reads))
     } else {
         app
     };

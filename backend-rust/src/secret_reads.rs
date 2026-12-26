@@ -1,6 +1,7 @@
-//! Local PostgreSQL current-value reads. Returning a value requires a
+//! Local PostgreSQL vault reads. Returning a value requires a
 //! committed audit event and local vault job for the same revision.
 mod authority;
+mod batch;
 mod events;
 mod resolve;
 
@@ -41,15 +42,40 @@ use authority::Principal;
 const HIDDEN: ApiError = ApiError::Legacy(StatusCode::NOT_FOUND, "secret not found");
 const MAX_READ_BYTES: usize = 4 << 20;
 
-pub(crate) fn routes() -> Router<AppState> {
-    Router::new()
+pub(crate) fn routes(batch_reads: bool, historical_reads: bool) -> Router<AppState> {
+    let mut router = Router::new()
         .route("/api/v1/projects/{id}/secrets", get(list))
         .route("/api/v1/projects/{id}/secrets/", get(crate::canonical))
         .route("/api/v1/projects/{id}/secrets/{secret}", get(item))
         .route(
             "/api/v1/projects/{id}/secrets/{secret}/",
             get(crate::canonical),
-        )
+        );
+    if batch_reads {
+        // The static batch POST shadows the ordinary GET by id in Axum.
+        // Dispatch GET /batch as the same invalid id Gin would receive.
+        router = router
+            .route(
+                "/api/v1/projects/{id}/secrets/batch",
+                get(batch::get_as_id).post(batch::read),
+            )
+            .route(
+                "/api/v1/projects/{id}/secrets/batch/",
+                get(crate::canonical).post(crate::canonical),
+            );
+    }
+    if historical_reads {
+        router = router
+            .route(
+                "/api/v1/projects/{id}/secrets/{secret}/versions/{version}",
+                get(historical),
+            )
+            .route(
+                "/api/v1/projects/{id}/secrets/{secret}/versions/{version}/",
+                get(crate::canonical),
+            );
+    }
+    router
 }
 
 pub(crate) struct Vault {
@@ -57,10 +83,15 @@ pub(crate) struct Vault {
     reader_login: String,
     master: Zeroizing<[u8; 32]>,
     audit_key: Zeroizing<[u8; 32]>,
+    historical_reads: bool,
 }
 
 impl Vault {
-    pub async fn load(reader: &PgConnectOptions, zone: &str) -> Result<Self, &'static str> {
+    pub async fn load(
+        reader: &PgConnectOptions,
+        zone: &str,
+        historical_reads: bool,
+    ) -> Result<Self, &'static str> {
         let url = env::var("KEEPSAVE_RUST_SECRET_DATABASE_URL")
             .map_err(|_| "secret reads require a dedicated vault database URL")?;
         let db = local_database(&url)?;
@@ -102,6 +133,7 @@ impl Vault {
             reader_login: reader.get_username().to_owned(),
             master,
             audit_key,
+            historical_reads,
         };
         if !vault.ready().await {
             return Err("secret read privileges are invalid");
@@ -113,6 +145,7 @@ impl Vault {
     pub async fn ready(&self) -> bool {
         sqlx::query_scalar(include_str!("../sql/check-secret-reads.sql"))
             .bind(&self.reader_login)
+            .bind(self.historical_reads)
             .fetch_one(&self.pool)
             .await
             .unwrap_or(false)
@@ -123,22 +156,30 @@ impl Vault {
         tx: &mut Tx,
         actor: Uuid,
         entry: &mut Entry,
+        revision: Option<i64>,
     ) -> Result<(), ApiError> {
+        // Go records the requested revision, including when it predates
+        // rotation. A missing or unreadable envelope aborts this transaction.
+        let query = if let Some(number) = revision {
+            entry.secret.revision = number;
+            "SELECT encrypted_key,key_nonce,encrypted_value,value_nonce
+             FROM keepsave_secret.read_revision($1,$2,$3)"
+        } else {
+            "SELECT encrypted_key,key_nonce,encrypted_value,value_nonce
+             FROM keepsave_secret.current_values
+             WHERE project_id=$1 AND secret_id=$2 AND revision=$3"
+        };
         events::record(tx, &self.audit_key, actor, entry).await?;
         let s = &mut entry.secret;
         let (wrapped, key_nonce, cipher, nonce) =
-            sqlx::query_as::<_, (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>(
-                "SELECT encrypted_key,key_nonce,encrypted_value,value_nonce
-             FROM keepsave_secret.current_values
-             WHERE project_id=$1 AND secret_id=$2 AND revision=$3",
-            )
-            .bind(s.project_id)
-            .bind(s.id)
-            .bind(s.revision)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(|_| ApiError::Internal)?
-            .ok_or(ApiError::NotFound)?;
+            sqlx::query_as::<_, (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>)>(query)
+                .bind(s.project_id)
+                .bind(s.id)
+                .bind(s.revision)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(|_| ApiError::Internal)?
+                .ok_or(ApiError::NotFound)?;
         let plain = vault_crypto::open_value(&self.master, &key_nonce, wrapped, &nonce, cipher)
             .ok_or(ApiError::Internal)?;
         (s.value, entry.invalid_bytes) = decode_value(&plain);
@@ -150,13 +191,15 @@ impl Vault {
         project: &Project,
         caller: &Principal,
         target: Target,
-    ) -> Result<Vec<Secret>, ApiError> {
-        let (environment, id) = match &target {
-            Target::Collection(environment) => (Some(environment.as_str()), None),
-            Target::Item(id) => (None, Some(*id)),
+    ) -> Result<ReadResult, ApiError> {
+        let (environment, id, keys, requested_revision) = match &target {
+            Target::Collection(env) => (Some(env.as_str()), None, None, None),
+            Target::Batch(env, names) => (Some(env.as_str()), None, Some(names.as_slice()), None),
+            Target::Item(id) => (None, Some(*id), None, None),
+            Target::Historical(id, number) => (None, Some(*id), None, Some(*number)),
         };
         let mut tx = Project::begin(&self.pool).await?;
-        let current = caller.authorize(&mut tx, project, id.is_some()).await?;
+        let current = caller.authorize(&mut tx, project, &target).await?;
         if let Some(env) = environment {
             if current.expired()
                 || current
@@ -187,31 +230,39 @@ impl Vault {
              FROM keepsave_secret.entries WHERE project_id=$1
                AND ($2::text IS NULL OR environment=$2)
                AND ($3::uuid IS NULL OR secret_id=$3)
-             ORDER BY secret_key",
+               AND ($4::text[] IS NULL OR secret_key = ANY($4))
+             ORDER BY array_position($4::text[], secret_key::text), secret_key",
         )
         .bind(project.id)
         .bind(environment)
         .bind(id)
+        .bind(keys)
         .fetch_all(&mut *tx)
         .await
         .map_err(|_| ApiError::Internal)?;
         if id.is_some() && rows.is_empty() {
-            return Err(HIDDEN);
+            return Err(target.not_found());
         }
         let mut secrets = Vec::new();
         let mut size = 0;
+        // Go's batch handler admits API keys by action and environment.
+        // It authorizes each name against the key reloaded under lock.
+        // Keep the signed name restriction for agents, and retain the
+        // original per-name filter on the other endpoints.
+        let original_names = match (&target, caller) {
+            (Target::Batch(..), Principal::Key(_)) => None,
+            _ => caller.scope(),
+        };
         for (secret_id, environment_id, env, key, revision, created, updated) in rows {
             if current.expired()
                 || current
                     .scope
                     .as_ref()
                     .is_some_and(|s| !s.permits_environment(&env) || !read_allowed(&s.scopes, &key))
-                || caller
-                    .scope()
-                    .is_some_and(|s| !read_allowed(&s.scopes, &key))
+                || original_names.is_some_and(|s| !read_allowed(&s.scopes, &key))
             {
                 if id.is_some() {
-                    return Err(HIDDEN);
+                    return Err(target.denied());
                 }
                 continue;
             }
@@ -230,9 +281,12 @@ impl Vault {
                     value: String::new(),
                 },
             };
-            if let Err(e) = self.read_entry(&mut tx, caller.actor(), &mut entry).await {
-                return Err(if id.is_some() && matches!(e, ApiError::NotFound) {
-                    HIDDEN
+            if let Err(e) = self
+                .read_entry(&mut tx, caller.actor(), &mut entry, requested_revision)
+                .await
+            {
+                return Err(if matches!(e, ApiError::NotFound) {
+                    target.not_found()
                 } else {
                     e
                 });
@@ -243,10 +297,17 @@ impl Vault {
                     return Err(ApiError::InvalidInput);
                 }
             }
-            secrets.push(entry.secret);
+            secrets.push(entry);
+        }
+        let mut result = ReadResult {
+            secrets,
+            missing_keys: Vec::new(),
+        };
+        if let Target::Batch(_, names) = target {
+            result.finish_batch(names)?;
         }
         tx.commit().await.map_err(|_| ApiError::Internal)?;
-        Ok(secrets)
+        Ok(result)
     }
 }
 
@@ -311,7 +372,7 @@ impl Drop for Secret {
 }
 
 // Go measures the internal vault.Record before reference expansion. Its
-// environment and deleted fields are deliberately absent from HTTP output.
+// environment and deleted fields are present only on historical responses.
 #[derive(Serialize)]
 struct Entry {
     #[serde(flatten)]
@@ -332,29 +393,83 @@ impl Write for ByteCount {
         Ok(())
     }
 }
+fn encoded_size(record: &impl Serialize, invalid_bytes: usize) -> Result<usize, ApiError> {
+    let mut serializer = serde_json::Serializer::with_formatter(ByteCount(0), audit_chain::GoJson);
+    record
+        .serialize(&mut serializer)
+        .map_err(|_| ApiError::Internal)?;
+    // Go uses a 6-byte escape per malformed byte. The serializer already
+    // counted three bytes for each replacement character.
+    Ok(serializer.into_inner().0 + 3 * invalid_bytes)
+}
+
 impl Entry {
     fn encoded_size(&self) -> Result<usize, ApiError> {
-        let mut serializer =
-            serde_json::Serializer::with_formatter(ByteCount(0), audit_chain::GoJson);
-        self.serialize(&mut serializer)
-            .map_err(|_| ApiError::Internal)?;
-        // Each invalid byte becomes a six-byte escape in Go. serde_json
-        // already counted three UTF-8 bytes for the replacement character.
-        Ok(serializer.into_inner().0 + 3 * self.invalid_bytes)
+        encoded_size(self, self.invalid_bytes)
+    }
+}
+
+// This is Go's internal BatchResult, used for the transaction's size limit.
+// Its extra metadata belongs only on the historical HTTP route.
+#[derive(Serialize)]
+struct ReadResult {
+    secrets: Vec<Entry>,
+    missing_keys: Vec<String>,
+}
+
+impl ReadResult {
+    fn finish_batch(&mut self, names: Vec<String>) -> Result<(), ApiError> {
+        let returned: std::collections::HashSet<_> = self
+            .secrets
+            .iter()
+            .map(|entry| entry.secret.key.as_str())
+            .collect();
+        self.missing_keys = names
+            .into_iter()
+            .filter(|name| !returned.contains(name.as_str()))
+            .collect();
+        let invalid = self.secrets.iter().map(|entry| entry.invalid_bytes).sum();
+        if encoded_size(self, invalid)? > MAX_READ_BYTES {
+            return Err(ApiError::InvalidInput);
+        }
+        Ok(())
+    }
+
+    fn into_secrets(self) -> Vec<Secret> {
+        self.secrets.into_iter().map(|entry| entry.secret).collect()
     }
 }
 
 enum Target {
     Collection(String),
+    Batch(String, Vec<String>),
     Item(Uuid),
+    Historical(Uuid, i64),
+}
+
+impl Target {
+    fn denied(&self) -> ApiError {
+        match self {
+            Self::Item(_) => HIDDEN,
+            _ => ApiError::Forbidden,
+        }
+    }
+
+    fn not_found(&self) -> ApiError {
+        match self {
+            Self::Item(_) => HIDDEN,
+            _ => ApiError::NotFound,
+        }
+    }
 }
 
 async fn admit(
     pool: &PgPool,
     raw: &str,
     headers: &axum::http::HeaderMap,
+    agents: authority::Agents,
 ) -> Result<(Principal, Project), ApiError> {
-    let caller = Principal::authenticate(pool, headers).await?;
+    let caller = Principal::authenticate(pool, headers, agents).await?;
     let project = Project::admit(
         pool,
         raw,
@@ -377,7 +492,8 @@ async fn list(
     req: Request,
 ) -> Result<Json<Collection>, ApiError> {
     let vault = state.vault.as_ref().ok_or(ApiError::Storage)?;
-    let (caller, project) = admit(&state.pool, &id, req.headers()).await?;
+    let (caller, project) =
+        admit(&state.pool, &id, req.headers(), authority::Agents::Allowed).await?;
     let env = query_value(req.uri().query(), "environment");
     let resolve = query_value(req.uri().query(), "resolve").as_deref() == Some("true");
     if let Some(scope) = caller.scope() {
@@ -389,7 +505,8 @@ async fn list(
     ))?;
     let mut secrets = vault
         .read(&project, &caller, Target::Collection(env))
-        .await?;
+        .await?
+        .into_secrets();
     // Just as in Go, a raw value read has already committed at this point.
     if resolve {
         resolve::resolve(&mut secrets)?;
@@ -408,7 +525,8 @@ async fn item(
     req: Request,
 ) -> Result<Json<Individual>, ApiError> {
     let vault = state.vault.as_ref().ok_or(ApiError::Storage)?;
-    let (caller, project) = admit(&state.pool, &id, req.headers()).await?;
+    let (caller, project) =
+        admit(&state.pool, &id, req.headers(), authority::Agents::Allowed).await?;
     let secret_id = match caller.scope() {
         Some(scope) => scope.admit_secret(&state.pool, &raw, req).await?,
         None => parse_uuid(&raw).ok_or(ApiError::Legacy(
@@ -419,7 +537,49 @@ async fn item(
     let secret = vault
         .read(&project, &caller, Target::Item(secret_id))
         .await?
+        .secrets
         .pop()
-        .ok_or(HIDDEN)?;
+        .ok_or(HIDDEN)?
+        .secret;
     Ok(Json(Individual { secret }))
+}
+
+// The versioned PostgreSQL handler returns a bare vault.Record, including
+// the live entry's timestamps and environment, rather than a Secret wrapper.
+async fn historical(
+    State(state): State<AppState>,
+    Path((id, raw, version)): Path<(String, String, String)>,
+    req: Request,
+) -> Result<Json<Entry>, ApiError> {
+    let vault = state
+        .vault
+        .as_ref()
+        .filter(|v| v.historical_reads)
+        .ok_or(ApiError::Storage)?;
+    let (caller, project) = admit(
+        &state.pool,
+        &id,
+        req.headers(),
+        authority::Agents::Forbidden,
+    )
+    .await?;
+    let secret = match caller.scope() {
+        Some(scope) => scope.admit_secret(&state.pool, &raw, req).await?,
+        None => parse_uuid(&raw).ok_or(ApiError::Legacy(
+            StatusCode::BAD_REQUEST,
+            "invalid secret ID",
+        ))?,
+    };
+    let number = version
+        .parse::<i64>()
+        .ok()
+        .filter(|v| *v > 0)
+        .ok_or(ApiError::Legacy(
+            StatusCode::BAD_REQUEST,
+            "invalid version number",
+        ))?;
+    let mut result = vault
+        .read(&project, &caller, Target::Historical(secret, number))
+        .await?;
+    Ok(Json(result.secrets.pop().ok_or(ApiError::NotFound)?))
 }
