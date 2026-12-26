@@ -137,6 +137,18 @@ The project Vite switch sends only the selected credential to the configured loo
 | Information disclosure | Limit key lookup to the presented digest in `backend-rust/sql/project-metadata-grants.sql:17` and revision output to the fields in `backend-rust/src/project_metadata.rs:191`. Verify the selected credential and trusted local origin at `frontend/vite.config.ts:77`. |
 | Denial of service | The per-peer limiter, bounded body inspection at `backend-rust/src/project_metadata/key.rs:146` and transaction timeouts at `backend-rust/src/project_metadata.rs:117` limit work. The exclusive project lock still serializes competing readers. |
 
+## Rust current secret reads (local opt-in)
+
+KeepSave #225 widens the local trust boundary. With the current-value switch enabled, Rust handles the existing master key, unwrapped data keys, plaintext values and chained read events. Keep the process and its loopback port under the same control as the Go vault. Never supply real material to the comparison fixtures. The existing metadata role must retain its restrictions. Give a distinct local role access to the current journal projection and restricted read-event writes only. A holder of the master key is trusted for the installation, regardless of SQL restrictions.
+
+| STRIDE threat | Design and required check |
+| --- | --- |
+| Spoofing and privilege elevation | Enforce current session, role, API key or leased-agent authority under ordered locks. Compare denied, revoked and narrowed grants before any secret is returned. |
+| Tampering | Use the existing AES-256-GCM envelopes, the revision's own wrapped key and the matching project. Reject invalid envelopes. Test both language directions on synthetic data before implementing HTTP reads. |
+| Repudiation | Each admitted value requires its own atomic audit-chain and outbox event. Check rollback on failure and verify the chain with Go after Rust commits. |
+| Disclosure | Keep values out of errors, logs, caches, redirects and test reports. Restrict private key files. Clear decrypted buffers on drop where possible. A delivered response and runtime copies cannot be recalled or guaranteed erased. |
+| Denial of service | Bound transaction waits, the raw collection size and reference expansion. A busy reader can hold the project or audit lock. Keep ingress local. |
+
 ## Rust session revocation and logout (local opt-in)
 
 The Rust process becomes a trusted writer only when the operator enables session revocation alongside authenticated reads. It receives a separate PostgreSQL login and the existing derived audit-chain key via a private file. Possession of that key is sensitive because it authenticates audit entries for the whole installation. The process verifies the existing nonempty chain at startup. It needs access to the canonical audit fields for that check. Treat this host like the Go control host. Keep the master key, signing keys and secret values outside the Rust process.

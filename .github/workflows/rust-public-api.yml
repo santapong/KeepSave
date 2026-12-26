@@ -43,6 +43,12 @@ jobs:
       - name: Build the Go parity reference from this checkout
         working-directory: backend
         run: CGO_ENABLED=0 go build -mod=readonly -trimpath -p=2 -o "$RUNNER_TEMP/keepsave-go" ./cmd/server
+      - name: Check Go and Rust envelope compatibility before HTTP comparisons
+        run: |
+          export KEEPSAVE_GO_CRYPTO_REFERENCE="$RUNNER_TEMP/go-crypto"
+          (cd tests/go-interop && CGO_ENABLED=0 go build -mod=readonly -trimpath -p=2 -o "$KEEPSAVE_GO_CRYPTO_REFERENCE" .)
+          cargo test --locked --features go-interop --test vault_interop
+          cargo clippy --locked --features go-interop --test vault_interop -- -D warnings
       - name: Exercise PostgreSQL and HTTP with Robot Framework
         env:
           PG_BIN: /usr/lib/postgresql/16/bin

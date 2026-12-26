@@ -5,6 +5,13 @@ edition = "2024"
 publish = false
 description = "KeepSave local HTTP API during the Rust migration"
 
+[features]
+go-interop = []
+
+[[test]]
+name = "vault_interop"
+required-features = ["go-interop"]
+
 [dependencies]
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -15,6 +22,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hmac = "0.12"
 hex = "0.4"
+ring = "0.17.14"
 ryu = "1"
 zeroize = "1"
 sha2 = "0.10"
