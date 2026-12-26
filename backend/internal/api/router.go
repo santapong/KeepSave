@@ -524,25 +524,25 @@ func NewRouter(d Dependencies) *gin.Engine {
 
 		mcpPub := v1.Group("/mcp")
 		{
-			mcpPub.GET("/servers/public", mcpHubHandler.ListPublicServers)
+			mcpPub.GET("/servers/public", coreRoute(d.CoreRelease, "mcp_execution", mcpHubHandler.ListPublicServers))
 		}
 
 		mcp := v1.Group("/mcp")
 		mcp.Use(JWTAuthMiddleware(jwtService), localMCPExecutionGate(d.DisableLocalMCP))
 		{
 			mcp.POST("/servers", coreRoute(d.CoreRelease, "mcp_execution", mcpHubHandler.RegisterServer))
-			mcp.GET("/servers", mcpHubHandler.ListMyServers)
-			mcp.GET("/servers/:serverId", mcpHubHandler.GetServer)
-			mcp.PUT("/servers/:serverId", mcpHubHandler.UpdateServer)
-			mcp.DELETE("/servers/:serverId", mcpHubHandler.DeleteServer)
+			mcp.GET("/servers", coreRoute(d.CoreRelease, "mcp_execution", mcpHubHandler.ListMyServers))
+			mcp.GET("/servers/:serverId", coreRoute(d.CoreRelease, "mcp_execution", mcpHubHandler.GetServer))
+			mcp.PUT("/servers/:serverId", coreRoute(d.CoreRelease, "mcp_execution", mcpHubHandler.UpdateServer))
+			mcp.DELETE("/servers/:serverId", coreRoute(d.CoreRelease, "mcp_execution", mcpHubHandler.DeleteServer))
 			mcp.POST("/servers/:serverId/rebuild", coreRoute(d.CoreRelease, "mcp_execution", mcpHubHandler.RebuildServer))
 			mcp.POST("/installations", coreRoute(d.CoreRelease, "mcp_execution", mcpHubHandler.InstallServer))
-			mcp.GET("/installations", mcpHubHandler.ListInstallations)
+			mcp.GET("/installations", coreRoute(d.CoreRelease, "mcp_execution", mcpHubHandler.ListInstallations))
 			mcp.PUT("/installations/:installId", coreRoute(d.CoreRelease, "mcp_execution", mcpHubHandler.UpdateInstallation))
-			mcp.DELETE("/installations/:installId", mcpHubHandler.UninstallServer)
+			mcp.DELETE("/installations/:installId", coreRoute(d.CoreRelease, "mcp_execution", mcpHubHandler.UninstallServer))
 			mcp.POST("/gateway", coreRoute(d.CoreRelease, "mcp_execution", mcpGatewayHandler.HandleToolCall))
 			mcp.GET("/gateway/tools", coreRoute(d.CoreRelease, "mcp_execution", mcpGatewayHandler.ListTools))
-			mcp.GET("/gateway/stats", mcpHubHandler.GetGatewayStats)
+			mcp.GET("/gateway/stats", coreRoute(d.CoreRelease, "mcp_execution", mcpHubHandler.GetGatewayStats))
 			mcp.GET("/config", coreRoute(d.CoreRelease, "mcp_execution", mcpGatewayHandler.MCPConfig))
 		}
 

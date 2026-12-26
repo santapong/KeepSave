@@ -135,7 +135,6 @@ func main() {
 	backupRepo := repository.NewBackupRepository(db, dialect)
 	accessPolicyRepo := repository.NewAccessPolicyRepository(db, dialect)
 	oauthRepo := repository.NewOAuthRepository(db, dialect)
-	mcpRepo := repository.NewMCPRepository(db, dialect)
 	appRepo := repository.NewApplicationRepository(db, dialect)
 
 	attemptsRepo := repository.NewAuthAttemptsRepository(db, dialect)
@@ -200,24 +199,9 @@ func main() {
 	agentTokenService := service.NewAgentTokenService(jwtService, leaseService, tokenDenylist, auditRepo)
 
 	oauthService := service.NewOAuthService(oauthRepo, userRepo, orgRepo, auditRepo)
-	mcpService := service.NewMCPService(mcpRepo, secretRepo, projectRepo, envRepo, auditRepo)
-	mcpBuilderService := service.NewDisabledMCPBuilderService()
-	// Core release never builds or executes connectors on the API host.
 
 	appService := service.NewApplicationService(appRepo, auditRepo)
 	feedbackService := service.NewFeedbackService(cfg.FeedbackGitHubToken, cfg.FeedbackGitHubRepo, auditRepo)
-
-	aiMgr := service.NewAIProviderManager()
-	if aiMgr.HasProvider() {
-		logger.Info("AI providers initialized", map[string]interface{}{"count": len(aiMgr.ListProviders())})
-	} else {
-		logger.Info("no AI providers configured (Phase 15 features will use fallback mode)", nil)
-	}
-	driftService := service.NewDriftService(db, dialect, secretRepo, projectRepo, envRepo, auditRepo, cryptoSvc, aiMgr)
-	anomalyService := service.NewAnomalyService(db, dialect, aiMgr, auditRepo)
-	usageAnalyticsSvc := service.NewUsageAnalyticsService(db, dialect)
-	recommService := service.NewRecommendationService(db, dialect, secretRepo, projectRepo, envRepo, cryptoSvc, aiMgr)
-	nlpService := service.NewNLPQueryService(db, dialect, projectRepo, envRepo, secretRepo, aiMgr)
 
 	authHandler := api.NewAuthHandler(authService)
 	socialService := service.NewSocialAuthService(cfg.SocialAuth, repository.NewSocialAuthRepository(db, dialect), auditRepo, jwtService)
@@ -243,11 +227,8 @@ func main() {
 	agentHandler := api.NewAgentHandler(leaseService, agentAnalyticsSvc, agentTokenService)
 	platformHandler := api.NewPlatformHandler(eventBus, pluginRegistry, accessPolicyRepo)
 	oauthHandler := api.NewOAuthHandler(oauthService, jwtKeystore)
-	mcpHubHandler := api.NewMCPHubHandler(mcpService, mcpBuilderService)
-	mcpGatewayHandler := api.NewMCPGatewayHandler(mcpService, mcpBuilderService, mcpRepo, secretRepo, projectRepo, envRepo, cryptoSvc)
 	applicationHandler := api.NewApplicationHandler(appService)
 
-	intelligenceHandler := api.NewIntelligenceHandler(driftService, anomalyService, usageAnalyticsSvc, recommService, nlpService, aiMgr, projectRepo, orgService)
 	// ADR-0006: embed widget origin allow-list.
 	embedHandler := api.NewEmbedHandler(projectService)
 	feedbackHandler := api.NewFeedbackHandler(feedbackService)
@@ -291,10 +272,7 @@ func main() {
 		PlatformHandler:      platformHandler,
 		OpenAPIHandler:       openAPIHandler,
 		OAuthHandler:         oauthHandler,
-		MCPHubHandler:        mcpHubHandler,
-		MCPGatewayHandler:    mcpGatewayHandler,
 		ApplicationHandler:   applicationHandler,
-		IntelligenceHandler:  intelligenceHandler,
 		EmbedHandler:         embedHandler,
 		FeedbackHandler:      feedbackHandler,
 		AppMetrics:           appMetrics,
@@ -313,10 +291,6 @@ func main() {
 	// handler cancels at shutdown so they exit cleanly with the HTTP server.
 	bgCtx, cancelBackground := context.WithCancel(context.Background())
 	defer cancelBackground()
-
-	// Bind MCP builds to the shutdown context so SIGTERM cancels in-flight
-	// clone/install subprocesses instead of orphaning them.
-	mcpBuilderService.SetBaseContext(bgCtx)
 
 	// Audit-log retention: delete rows older than AUDIT_LOG_RETENTION_DAYS
 	// once on startup and every 24h thereafter. The goroutine exits when
@@ -439,7 +413,7 @@ func resolveMasterKey(ctx context.Context, cfg *config.Config) ([]byte, error) {
 		}
 		return cfg.MasterKey, nil
 	case "vault":
-		p, err := keyprovider.NewVaultProvider(nil, cfg.VaultAddr, cfg.VaultToken, cfg.VaultKeyName, cfg.VaultCiphertext)
+		p, err := keyprovider.NewVaultProvider(cfg.VaultHTTPClient(), cfg.VaultAddr, cfg.VaultToken, cfg.VaultKeyName, cfg.VaultCiphertext)
 		if err != nil {
 			return nil, err
 		}

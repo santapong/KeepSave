@@ -3,7 +3,8 @@
 Part of the [system documentation](README.md). Source reconciled October 4, 2026.
 
 The application uses React 19, TypeScript and Vite, with React Router and lazy
-loading for authenticated feature pages. Its package remains `1.4.0-rc.1`.
+loading for authenticated feature pages. Read the current package version in
+[`package.json`](../../frontend/package.json).
 [`App.tsx`](../../frontend/src/App.tsx) is the route composition;
 [`api/coreTypes.ts`](../../frontend/src/api/coreTypes.ts) is generated from the
 maintained management contract. Node 24.21.0 is the build/CI pin.

@@ -4,6 +4,7 @@ import { getConnections, startSocialLogin, type Provider, type Providers } from 
 import '../styles/auth.css';
 import { AccountSafety } from '../components/AccountSafety';
 import { AccountDelegations } from '../components/AccountDelegations';
+import { useCapabilities } from '../hooks/useCapabilities';
 import { AccountSessions } from '../components/AccountSessions';
 import { PageHeader } from '../components/cosmic/primitives';
 import '../styles/account.css';
@@ -61,6 +62,7 @@ function SignInConnections() {
 }
 
 export function AccountConnectionsPage() {
+  const { enabled } = useCapabilities();
   // Removing a sign-in method also revokes other sessions on the server.
   const [revision, setRevision] = useState(0);
   return (
@@ -71,7 +73,7 @@ export function AccountConnectionsPage() {
         <div className="ks-account-options">
           <SignInConnections key={revision} />
           <AccountSafety onMethodsChanged={() => setRevision(value => value + 1)} />
-          <AccountDelegations />
+          {enabled('mcp_delegation') && <AccountDelegations />}
         </div>
       </div>
     </div>

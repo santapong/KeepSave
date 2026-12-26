@@ -5,9 +5,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // leakedDevMasterKeyHashHex is the SHA-256 of the 32 raw bytes that decode
@@ -113,6 +116,13 @@ func Load() (*Config, error) {
 	env = strings.ToLower(env)
 
 	keyProvider := strings.ToLower(getenvOr("KEEPSAVE_KEY_PROVIDER", "env"))
+	vaultAddr := os.Getenv("VAULT_ADDR")
+	if env == "production" && keyProvider == "vault" {
+		addr, err := url.Parse(vaultAddr)
+		if err != nil || addr.Scheme != "https" || addr.Hostname() == "" || addr.User != nil || (addr.Path != "" && addr.Path != "/") || addr.ForceQuery || addr.RawQuery != "" || addr.Fragment != "" {
+			return nil, fmt.Errorf("VAULT_ADDR must be a direct HTTPS origin when KEEPSAVE_ENV=production")
+		}
+	}
 
 	var masterKey []byte
 	if keyProvider == "env" {
@@ -191,7 +201,7 @@ func Load() (*Config, error) {
 		MasterKey:             masterKey,
 		KMSKeyID:              os.Getenv("KEEPSAVE_KMS_KEY_ID"),
 		KMSCiphertext:         os.Getenv("KEEPSAVE_KMS_CIPHERTEXT"),
-		VaultAddr:             os.Getenv("VAULT_ADDR"),
+		VaultAddr:             vaultAddr,
 		VaultToken:            os.Getenv("VAULT_TOKEN"),
 		VaultKeyName:          os.Getenv("KEEPSAVE_VAULT_KEY_NAME"),
 		VaultCiphertext:       os.Getenv("KEEPSAVE_VAULT_CIPHERTEXT"),
@@ -210,6 +220,18 @@ func Load() (*Config, error) {
 		FeedbackGitHubRepo:    getenvOr("FEEDBACK_GITHUB_REPO", "santapong/KeepSave"),
 		TrustedProxies:        parseCommaList(os.Getenv("TRUSTED_PROXIES")),
 	}, nil
+}
+
+// VaultHTTPClient keeps the production Transit request on the configured TLS
+// origin. Development retains the default HTTP client behavior for local Vault.
+func (c *Config) VaultHTTPClient() *http.Client {
+	client := &http.Client{Timeout: 10 * time.Second}
+	if c.Env == "production" {
+		client.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+	return client
 }
 
 func getenvOr(key, def string) string {

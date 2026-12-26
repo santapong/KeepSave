@@ -8,6 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### v0.1.0 integration checkpoint — 2026-12-07
+
+- Start the internal-vault integration line with Go, frontend package, and core API version metadata aligned.
+- Close legacy MCP Hub routes in the core profile and show only enabled tools in the workspace.
+- Require a direct HTTPS Vault Transit origin in production and keep upstream response bodies out of startup diagnostics.
+- Document agent scope and verification in [AGENTS.md](AGENTS.md). Live Vault/PostgreSQL acceptance and application deployment remain open.
+
 ### Release scope — 2026-10-25
 
 The frontend work below is included in the scoped `landing-v2026.10.25` release.

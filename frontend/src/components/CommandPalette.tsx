@@ -61,7 +61,10 @@ export function CommandPalette({ open, onClose, onRestoreFocus }: CommandPalette
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const available = ACTIONS.filter((action) => { const feature = routeCapability(action.path); return !feature || (!!capabilities && (!capabilities.restricted_profile || !capabilities.unavailable.includes(feature))); });
+    const available = ACTIONS.filter((action) => {
+      const feature = routeCapability(action.path);
+      return !feature || capabilities?.available.includes(feature);
+    });
     if (!q) return available;
     return available.filter(
       (a) =>

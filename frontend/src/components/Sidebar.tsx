@@ -35,7 +35,7 @@ const sections: { label: string; items: NavItem[] }[] = [
 
 export function Sidebar({ user, collapsed, onToggle, onLogout, onNavigate, mobile = false }: SidebarProps) {
   const { pathname } = useLocation();
-  const { unavailable } = useCapabilities();
+  const { enabled } = useCapabilities();
   const { theme, toggle } = useTheme();
   const active = (path: string) => path === '/' ? pathname === '/' || pathname.startsWith('/projects') : pathname.startsWith(path);
   return <aside className={`ks-sidebar ${collapsed ? 'ks-sidebar-collapsed' : ''} ${mobile ? 'ks-sidebar-mobile' : ''}`}>
@@ -44,12 +44,19 @@ export function Sidebar({ user, collapsed, onToggle, onLogout, onNavigate, mobil
     </div>
     <div className="ks-sidebar-caption"><span className="ks-small-orbit" /> YOUR WORKSPACE</div>
     <nav className="ks-navigation" aria-label="Workspace navigation">
-      {sections.map((section) => <div className="ks-nav-section" key={section.label}>
-        <div className="ks-nav-label">{section.label}</div>
-        {section.items.map(({ path, label, icon: Icon }) => routeCapability(path) && unavailable(routeCapability(path)!) ? <span key={path} className="ks-nav-link" aria-disabled="true" title={`${label}: unavailable in this release`} style={{ opacity: .45 }}><Icon size={18} strokeWidth={1.6} /><span>{label} · Planned</span></span> : <Link key={path} to={path} onClick={onNavigate} className={`ks-nav-link ${active(path) ? 'ks-nav-active' : ''}`} aria-label={label} aria-current={active(path) ? 'page' : undefined} title={collapsed ? label : undefined}>
-          <Icon size={18} strokeWidth={1.6} /><span>{label}</span>{active(path) && <i aria-hidden="true" />}
-        </Link>)}
-      </div>)}
+      {sections.map((section) => {
+        const items = section.items.filter(({ path }) => {
+          const feature = routeCapability(path);
+          return !feature || enabled(feature);
+        });
+        if (items.length === 0) return null;
+        return <div className="ks-nav-section" key={section.label}>
+          <div className="ks-nav-label">{section.label}</div>
+          {items.map(({ path, label, icon: Icon }) => <Link key={path} to={path} onClick={onNavigate} className={`ks-nav-link ${active(path) ? 'ks-nav-active' : ''}`} aria-label={label} aria-current={active(path) ? 'page' : undefined} title={collapsed ? label : undefined}>
+            <Icon size={18} strokeWidth={1.6} /><span>{label}</span>{active(path) && <i aria-hidden="true" />}
+          </Link>)}
+        </div>;
+      })}
     </nav>
     <div className="ks-sidebar-bottom">
       <Link className="ks-nav-link ks-help-link" to="/help" onClick={onNavigate} aria-label="Documentation" title={collapsed ? 'Documentation' : undefined}><BookOpen size={17} /><span>Documentation</span><ArrowUpRight size={13} /></Link>
