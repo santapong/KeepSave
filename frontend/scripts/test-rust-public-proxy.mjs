@@ -31,21 +31,22 @@ async function close(server) {
   }
 }
 
-async function marker(name) {
+async function marker(name, respond) {
   const requests = []
   const server = await listen(async (req, res) => {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     requests.push({ method: req.method, path: req.url, headers: req.headers, body: Buffer.concat(chunks).toString() })
+    if (respond) return respond(req, res)
     res.writeHead(200, { 'content-type': 'text/plain', 'set-cookie': 'synthetic-upstream-cookie=1' })
     res.end(name)
   })
   return { requests, server, port: server.address().port }
 }
 
-async function send(port, path, method = 'GET', body = '', { host, localAddress } = {}) {
+async function send(port, path, method = 'GET', body = '', { host, localAddress, headers: input = fixtureHeaders } = {}) {
   return new Promise((resolve, reject) => {
-    const headers = { ...fixtureHeaders }
+    const headers = { ...input }
     if (host) headers.host = host
     if (body) headers['content-length'] = Buffer.byteLength(body)
     const req = request({ hostname: '127.0.0.1', port, path, method, headers, localAddress, agent: false }, (res) => {
@@ -60,17 +61,31 @@ async function send(port, path, method = 'GET', body = '', { host, localAddress 
   })
 }
 
-test('Vite selects the Rust public API and isolates it from credentialed routes', { timeout: 30_000 }, async (t) => {
-  const go = await marker('go')
-  t.after(() => close(go.server))
-  const rust = await marker('rust')
-  t.after(() => close(rust.server))
-  const names = ['KEEPSAVE_API_PROXY', 'KEEPSAVE_RUST_PUBLIC_PROXY', 'KEEPSAVE_RUST_PUBLIC_PORT']
+function isolateProxyEnv(t) {
+  const names = ['KEEPSAVE_API_PROXY', 'KEEPSAVE_RUST_PUBLIC_PROXY', 'KEEPSAVE_RUST_PUBLIC_PORT', 'KEEPSAVE_RUST_SESSION_PROXY']
   const saved = names.map((name) => process.env[name])
   t.after(() => names.forEach((name, index) => {
     if (saved[index] === undefined) delete process.env[name]
     else process.env[name] = saved[index]
   }))
+  for (const name of names) delete process.env[name]
+}
+
+function viteMiddleware() {
+  return createVite({
+    root: frontend,
+    logLevel: 'error',
+    optimizeDeps: { noDiscovery: true, include: [] },
+    server: { middlewareMode: true, hmr: false, watch: null },
+  })
+}
+
+test('Vite selects the Rust public API and isolates it from credentialed routes', { timeout: 30_000 }, async (t) => {
+  const go = await marker('go')
+  t.after(() => close(go.server))
+  const rust = await marker('rust')
+  t.after(() => close(rust.server))
+  isolateProxyEnv(t)
   process.env.KEEPSAVE_API_PROXY = 'http://127.0.0.1:' + go.port
   process.env.KEEPSAVE_RUST_PUBLIC_PORT = String(rust.port)
 
@@ -78,12 +93,7 @@ test('Vite selects the Rust public API and isolates it from credentialed routes'
   for (const enabled of [false, true]) {
     if (enabled) process.env.KEEPSAVE_RUST_PUBLIC_PROXY = '1'
     else delete process.env.KEEPSAVE_RUST_PUBLIC_PROXY
-    const vite = await createVite({
-      root: frontend,
-      logLevel: 'error',
-      optimizeDeps: { noDiscovery: true, include: [] },
-      server: { middlewareMode: true, hmr: false, watch: null },
-    })
+    const vite = await viteMiddleware()
     let dev
     try {
       dev = await listen(vite.middlewares)
@@ -109,6 +119,9 @@ test('Vite selects the Rust public API and isolates it from credentialed routes'
         ['HEAD', '/api/docs', ''],
         ['GET', widget, 'synthetic request body'],
         ['GET', '/api/v1/projects', ''],
+        ['GET', '/api/v1/account/sessions', ''],
+        ['DELETE', '/api/v1/account/sessions/11111111-1111-4111-a111-111111111111', ''],
+        ['POST', '/api/v1/auth/logout', ''],
         ['GET', '/api/v1/projects/id/embed-config', ''],
         ['GET', widget + '/extra', ''],
         ['GET', '/api/docs-extra', ''],
@@ -140,4 +153,127 @@ test('Vite selects the Rust public API and isolates it from credentialed routes'
       await vite.close()
     }
   }
+})
+
+const sessions = '/api/v1/account/sessions'
+const revoke = sessions + '/11111111-1111-4111-a111-111111111111'
+const logout = '/api/v1/auth/logout'
+
+test('the session switch selects only local session operations and never replays a write', { timeout: 30_000 }, async t => {
+  isolateProxyEnv(t)
+  const go = await marker('go')
+  t.after(() => close(go.server))
+  let fault
+  const rust = await marker('rust', (req, res) => {
+    if (fault === 'lost') return res.destroy()
+    if (fault === 'redirect') return res.writeHead(307, { location: 'http://127.0.0.1:' + go.port + logout }).end()
+    if (fault === 'queued') return res.writeHead(202).end('{}')
+    res.setHeader('content-type', 'application/json')
+    res.setHeader('set-cookie', 'do-not-forward=1')
+    res.setHeader('cache-control', 'public')
+    if (!req.headers.authorization) return res.writeHead(401).end('{"error":"authorization header required"}')
+    if (fault === 'limited') return res.writeHead(429, { 'retry-after': '1' }).end('{"error":"rate limited"}')
+    if (req.method === 'GET') return res.end('{"sessions":[]}')
+    res.writeHead(204).end()
+  })
+  t.after(() => close(rust.server))
+  process.env.KEEPSAVE_API_PROXY = 'http://127.0.0.1:' + go.port
+  process.env.KEEPSAVE_RUST_SESSION_PROXY = '1'
+  process.env.KEEPSAVE_RUST_PUBLIC_PORT = String(rust.port)
+
+  for (const includePublic of [false, true]) {
+    process.env.KEEPSAVE_RUST_PUBLIC_PROXY = includePublic ? '1' : '0'
+    const vite = await viteMiddleware()
+    let dev
+    try {
+      dev = await listen(vite.middlewares)
+      const port = dev.address().port
+      const origin = 'http://127.0.0.1:' + port
+      const headers = { ...fixtureHeaders, origin }
+      for (const [method, path] of [['GET', sessions], ['DELETE', revoke], ['POST', logout]]) {
+        const result = await send(port, path + '?ignored=synthetic', method, '', { headers })
+        assert.equal(result.status, method === 'GET' ? 200 : 204)
+        assert.equal(result.text, method === 'GET' ? '{"sessions":[]}' : '')
+        assert.equal(result.headers['cache-control'], 'no-store')
+        assert.equal(result.headers['set-cookie'], undefined)
+        const actual = rust.requests.at(-1)
+        assert.equal(actual.method, method)
+        assert.equal(actual.path, path)
+        assert.equal(actual.body, '')
+        assert.equal(actual.headers.authorization, fixtureHeaders.authorization)
+        for (const key of Object.keys(headers)) {
+          if (key !== 'authorization') assert.equal(actual.headers[key], undefined)
+        }
+      }
+      const denied = await send(port, sessions, 'GET', '', { headers: { cookie: fixtureHeaders.cookie } })
+      assert.equal(denied.status, 401)
+      assert.equal(denied.headers['content-type'], 'application/json')
+      assert.equal(rust.requests.at(-1).headers.cookie, undefined)
+      const docs = await send(port, '/api/docs')
+      if (includePublic) {
+        assert.equal(docs.status, 401) // The marker refuses requests without a Bearer.
+        assert.equal(rust.requests.at(-1).headers.authorization, undefined)
+      } else {
+        assert.equal(docs.text, 'go')
+      }
+      for (const path of ['/api/v1/projects', '/api/v1/account/connections', '/api/v1/account/sessions-extra']) {
+        assert.equal((await send(port, path)).text, 'go')
+        assert.equal(go.requests.at(-1).headers.authorization, fixtureHeaders.authorization)
+      }
+
+      const before = [go.requests.length, rust.requests.length]
+      assert.equal((await send(port, logout, 'POST', 'unexpected')).status, 400)
+      assert.equal((await send(port, revoke, 'DELETE', '', {
+        headers: { ...headers, 'transfer-encoding': 'chunked' },
+      })).status, 400)
+      assert.equal((await send(port, sessions + '/invalid-id', 'DELETE')).status, 404)
+      assert.equal((await send(port, revoke.replace('sessions', 's%65ssions'), 'DELETE')).status, 404)
+      assert.equal((await send(port, '/api/v1/auth/%6Cogout', 'POST')).status, 404)
+      assert.equal((await send(port, '/api/v1/auth%2Flogout', 'POST')).status, 404)
+      assert.equal((await send(port, revoke + '/extra', 'DELETE')).status, 404)
+      assert.equal((await send(port, logout, 'GET')).status, 404)
+      assert.equal((await send(port, sessions, 'POST')).status, 404)
+      assert.equal((await send(port, sessions, 'GET', '', { host: 'other.localhost' })).status, 403)
+      assert.equal((await send(port, logout, 'POST', '', {
+        headers: { ...headers, origin: 'https://other.example' },
+      })).status, 403)
+      if (process.platform === 'linux') {
+        assert.equal((await send(port, sessions, 'GET', '', { localAddress: '127.0.0.2' })).status, 403)
+      }
+      assert.deepEqual([go.requests.length, rust.requests.length], before)
+
+      fault = 'limited'
+      const limited = await send(port, sessions)
+      assert.equal(limited.status, 429)
+      assert.equal(limited.headers['retry-after'], '1')
+      for (const kind of ['lost', 'redirect', 'queued']) {
+        fault = kind
+        const seen = rust.requests.length
+        const failed = await send(port, revoke, 'DELETE')
+        assert.equal(failed.status, 502)
+        assert.equal(failed.headers.location, undefined)
+        assert.equal(failed.headers['cache-control'], 'no-store')
+        assert.equal(rust.requests.length, seen + 1)
+        assert.equal(go.requests.length, before[0])
+      }
+      fault = undefined
+      if (includePublic) {
+        await close(rust.server)
+        assert.equal((await send(port, logout, 'POST')).status, 502)
+        assert.equal(go.requests.length, before[0])
+      }
+    } finally {
+      await close(dev)
+      await vite.close()
+    }
+  }
+})
+
+test('invalid Rust proxy selection or port fails setup', { timeout: 15_000 }, async t => {
+  isolateProxyEnv(t)
+  process.env.KEEPSAVE_RUST_SESSION_PROXY = 'true'
+  await assert.rejects(viteMiddleware(), /KEEPSAVE_RUST_SESSION_PROXY must be 0 or 1/)
+  process.env.KEEPSAVE_RUST_SESSION_PROXY = '1'
+  process.env.KEEPSAVE_RUST_PUBLIC_PORT = '65536'
+  await assert.rejects(viteMiddleware(), /KEEPSAVE_RUST_PUBLIC_PORT must be a port/)
 })

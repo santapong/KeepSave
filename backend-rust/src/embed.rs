@@ -11,9 +11,8 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use uuid::Uuid;
 
-use crate::AppState;
+use crate::{AppState, http::parse_uuid};
 
 const PEER_IDLE_TTL: Duration = Duration::from_secs(300);
 
@@ -112,18 +111,6 @@ pub(crate) fn rate_limited() -> Response {
     response
 }
 
-fn project_id(raw: &str) -> Option<Uuid> {
-    // google/uuid v1.6.0 Parse accepts a case-insensitive URN prefix and
-    // examines only the interior UUID for 38-byte legacy wrappers.
-    let inner = match raw.len() {
-        32 | 36 => raw,
-        38 => raw.get(1..37)?,
-        45 if raw.get(..9)?.eq_ignore_ascii_case("urn:uuid:") => raw.get(9..)?,
-        _ => return None,
-    };
-    Uuid::parse_str(inner).ok()
-}
-
 fn embed_error(status: StatusCode, message: &str) -> Response {
     json_response(
         status,
@@ -139,7 +126,7 @@ pub(crate) async fn get(
     if !state.embed_limit.allows(peer.ip()) {
         return rate_limited();
     }
-    let Some(id) = path.ok().and_then(|Path(id)| project_id(&id)) else {
+    let Some(id) = path.ok().and_then(|Path(id)| parse_uuid(&id)) else {
         return embed_error(StatusCode::BAD_REQUEST, "invalid project id");
     };
 
@@ -170,6 +157,7 @@ pub(crate) async fn get(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
 
     #[test]
     fn project_ids_follow_the_existing_public_route() {
@@ -183,7 +171,7 @@ mod tests {
             format!("{{{canonical}}}"),
             format!("[{canonical}]"),
         ] {
-            assert_eq!(project_id(&value), Some(expected));
+            assert_eq!(parse_uuid(&value), Some(expected));
         }
         for value in [
             "".to_owned(),
@@ -192,7 +180,7 @@ mod tests {
             "not-a-uuid".to_owned(),
             format!("ü{canonical}"),
         ] {
-            assert_eq!(project_id(&value), None);
+            assert_eq!(parse_uuid(&value), None);
         }
     }
 

@@ -1,6 +1,6 @@
-# KeepSave read API in Rust
+# KeepSave API in Rust
 
-The widget can bootstrap its allowed origins from this Axum service. It reads the existing PostgreSQL schema that KeepSave's Go backend maintains. The HTTP listener and database connection are restricted to the local machine for this migration stage.
+The local Axum process serves public routes plus opt-in authenticated reads and session revocation. Go owns login, token issuance and schema migrations. Both services use the same PostgreSQL state.
 
 | Method and path | Behavior |
 | --- | --- |
@@ -16,7 +16,7 @@ The widget can bootstrap its allowed origins from this Axum service. It reads th
 
 ## Authenticated reads on the local installation
 
-The opt-in supports a Go installation configured with `JWT_ALG_VERIFY=RS256`. For a mixed HS256/RS256 cutover installation, keep authenticated traffic on Go. Authenticated routing is disabled by default. To enable it locally, start the Rust binary with `KEEPSAVE_RUST_AUTH_READS=1` and the dedicated PostgreSQL read role. Call the Rust listener directly with an existing human Bearer session. The Vite public proxy still routes private requests to Go. Keep bearer values out of URLs, diagnostic logs and command history.
+The opt-in supports a Go installation configured with `JWT_ALG_VERIFY=RS256`. For a mixed HS256/RS256 cutover installation, keep authenticated traffic on Go. Authenticated routing is disabled by default. To enable it locally, start the Rust binary with `KEEPSAVE_RUST_AUTH_READS=1` and the dedicated PostgreSQL read role. Call the Rust listener directly with an existing human Bearer session. The Vite session switch below selects the account session routes independently of the public widget switch. Keep bearer values out of URLs, diagnostic logs and command history.
 
 Rust verifies the RS256 signature with a signing or verifying public key. It then checks the Go session ID, user, hash of the exact token, expiry and revocation in the same PostgreSQL snapshot as the list query. A plain API key cannot substitute for a human session. These routes omit secret values and stored token hashes. The session list includes IP addresses and user agents, so its response is private and uses `Cache-Control: no-store`.
 
@@ -24,7 +24,46 @@ Set `KEEPSAVE_RUST_RESPONSE_TIMEZONE` to the PostgreSQL session timezone used by
 
 The public-only setup needs the four project columns described below. For authenticated reads, provision a dedicated non-owner login and the column grants exercised by the differential fixture, covering project metadata, organization membership, public verification keys and the session records needed to verify and list current authority. Agent status checking also reads lease, parent-key scope and revocation metadata to match Go's 401/403 distinction. The role needs neither write privileges nor access to password hashes, private signing keys, vault DEKs or stored secret values. [Read-role grants](sql/authenticated-read-grants.sql)
 
-## Run locally
+## Session revocation and logout
+
+Both writes are disabled by default. They use the same tracked human session and RS256 policy as the read API.
+
+| Method and path | Effect |
+| --- | --- |
+| DELETE /api/v1/account/sessions/{sessionId} | Revoke one login owned by the caller. A different active session can repeat the request with no additional events. |
+| POST /api/v1/auth/logout | Revoke the current human session. A subsequent request with that credential receives 401. |
+
+A successful transaction returns 204 after the session, chained audit entry, head revision and local identity job commit. A foreign or missing ID returns the same 404. A signed active agent receives 403. A missing or invalid Bearer receives 401. An API key alone cannot authorize either route. An unavailable database or required event failure prevents a successful response. After a network interruption, check current state before retrying. [Transaction](src/session_writer.rs) · [Audit verification](src/audit_chain.rs)
+
+### Enable in a trusted local installation
+
+1. Use a Go-seeded PostgreSQL database with a nonempty, verified audit chain, synchronized signing keys and the authenticated reader described above. Create a separate non-owner login with CONNECT, no inherited writer or administrator permissions, and no membership in the reader role. Give each role an explicit database name on the same local endpoint.
+2. Have the trusted database owner install [the writer grants](sql/session-revocation-grants.sql) once, using psql with `-v ON_ERROR_STOP=1 -v writer=your_writer_role`. The script creates an isolated schema with two narrow helper functions and three constrained views. It refuses an existing schema. It leaves the Go tables and their formats intact. [Effective privilege checks](sql/check-session-writer.sql)
+3. Provision the existing binary 32-byte audit-chain subkey through the installation's private key management process. It must match `DeriveAuditChainKey()` in [Go](../backend/internal/crypto/crypto.go). Use a regular file owned by the service user, mode 0400 or 0600 in a private directory on Unix. A master key, hex string, base64 string or trailing newline will fail validation. The test fixture derives its own key from a disposable synthetic master.
+4. Set the backend variables below through private runtime configuration. Keep real URLs, tokens and the key outside source control and frontend variables.
+
+| Variable | Setting |
+| --- | --- |
+| `KEEPSAVE_RUST_AUTH_READS` | `1` |
+| `KEEPSAVE_RUST_SESSION_REVOCATION` | `1` |
+| `KEEPSAVE_RUST_DATABASE_URL` | Local authenticated reader connection |
+| `KEEPSAVE_RUST_WRITER_DATABASE_URL` | Dedicated local session writer connection |
+| `KEEPSAVE_RUST_AUDIT_KEY_FILE` | Path to the private derived key file |
+
+At startup Rust checks writer permissions and verifies the complete chained epoch under the persisted head lock. Rows predating the chain have two NULL hash fields. Startup refuses an empty, unverifiable or inconsistent chain. Verification streams the canonical audit fields and retains the link map in memory. Plan startup time and memory for the installation's audit history. The writer uses up to two additional database connections. Readiness checks the database and writer grants. Liveness remains independent of database availability.
+
+For the development app, start Vite from the frontend directory with the session switch enabled and the relative same-origin API base. The Vite port and the local Rust listener must be controlled by the same trusted operator.
+
+```sh
+KEEPSAVE_RUST_SESSION_PROXY=1 KEEPSAVE_RUST_PUBLIC_PORT=18080 \
+KEEPSAVE_API_PROXY=http://127.0.0.1:8080 npm run dev -- --host 127.0.0.1
+```
+
+The selected session list GET, canonical UUID DELETE and logout POST carry only the Authorization header from the client. Login and other operations continue to Go. A Rust outage produces a failed session request without a write replay or fallback to Go. To exercise this locally, sign in to a synthetic account in two browser contexts. Revoke the other login from **Account settings → Your sessions**. Verify that the selected login loses access on its next request and the caller can still refresh. Use the sidebar sign-out to revoke the caller.
+
+To roll back, route new session traffic to the compatible Go API by unsetting the session proxy switch and restarting Vite, then drain Rust and restart it with revocation disabled. Keep the committed database history and revoked flags intact. A revoked client must sign in again. Production routing and key custody require installation review.
+
+## Run the public profile locally
 
 Use a configured **local** database with KeepSave's PostgreSQL migrations applied. Supply a dedicated login with CONNECT on the database, USAGE on the public schema and SELECT on just four columns of public.projects (id, allowed_origins, embed_policy_enabled and deleted_at). A writable database login is unnecessary. The service opens up to four connections, with read-only transactions and query timeouts. Migration and account management remain operator actions.
 
@@ -73,18 +112,20 @@ python3 -m robot --outputdir /tmp/keepsave-robot-report tests/acceptance.robot
 
 On a noexec checkout, export CARGO_TARGET_DIR pointing to a writable directory on an executable filesystem before building. PG_SHARE can point to the PostgreSQL share directory for a relocated installation. See [the migration decision and remaining stages](../docs/adr/0030-incremental-rust-backend.md).
 
-## Compare authenticated reads with Go
+## Compare authenticated reads and writes with Go
 
 Build the reference server from the same checkout. Supply PG_BIN, KEEPSAVE_RUST_TEST_BINARY and your Robot Python as in the public suite. Set KEEPSAVE_GO_TEST_BINARY to the **absolute** path of the built Go server. On Linux, the differential suite runs as a non-root user inside a network namespace containing only loopback, since the reference Go server binds all interfaces. For example, from the repository root with an executable build directory:
 
 ```sh
 (cd backend && CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$KEEPSAVE_GO_TEST_BINARY" ./cmd/server)
 unshare --user --map-current-user --net --keep-caps sh -ec \
-  'ip link set lo up; exec python3 -m robot --outputdir "$1" backend-rust/tests/auth_parity.robot' \
+  'ip link set lo up; exec python3 -m robot --outputdir "$1" backend-rust/tests/auth_parity.robot backend-rust/tests/revocation_parity.robot' \
   parity "$REPORT_DIR"
 ```
 
 Set REPORT_DIR to a fresh local report directory. The suite creates a private PostgreSQL cluster, starts Go to run its actual migrations, issues synthetic accounts and credentials via the Go API, and starts Rust with a separate read-only role. Each comparison sends the same request to each binary and checks HTTP status, complete parsed JSON and the scenario's expected result. Reports log the route and statuses. [Scenarios](tests/auth_parity.robot)
+
+The [revocation suite](tests/revocation_parity.robot) clones the seeded database before either implementation changes it. It compares identical authenticated requests, session status, exact HMAC head and revision, audit contents and outbox events. Each implementation generates its own row IDs and timestamps. Controlled failures check rollback and recovery. A lock-order test reproduces a revoke waiting behind a successful logout. Go restarts against the Rust database to verify the final chain. Run with `KEEPSAVE_PARITY_TIMEZONE=Asia/Bangkok` and again with `KEEPSAVE_PARITY_TIMEZONE=UTC`, each using a fresh report directory. The fixture supplies both private URLs and a generated audit key.
 
 ## Public milestone on 3 December 2026
 
@@ -96,4 +137,10 @@ The application source for this branch starts at 24da425. The older November fro
 
 The authenticated suite ran ten scenarios against an unmodified Go server built from this repository and the Rust candidate, on PostgreSQL 16.15. In each of Asia/Bangkok and UTC, 43 paired requests matched on HTTP status and parsed JSON: 15 successes, 24 unauthorized, two forbidden and two service-unavailable responses. Nine public-route regressions also passed. The tests use Go-issued human sessions, a scoped API key and a Go-issued leased agent credential. They exercise stored-session expiry and hash mismatches, logout, loss of membership, live and revoked agent leases, and database outage/recovery.
 
-The supported comparison uses synchronized RS256 verification keys. Rust reads key status from PostgreSQL on each request. Go keeps its loaded keys in memory, so rotation across running instances and restart behavior require a separate comparison before an external cutover. A database outage can also change the precise refusal status for an invalid signature: Rust needs the public key lookup before checking it. Both services deny access. Plaintext vault reads, project detail and writes retain their existing Go paths.
+The supported comparison uses synchronized RS256 verification keys. Rust reads key status from PostgreSQL on each request. Go keeps its loaded keys in memory, so rotation across running instances and restart behavior require a separate comparison before an external cutover. A database outage can also change the precise refusal status for an invalid signature: Rust needs the public key lookup before checking it. Both services deny access. Plaintext vault reads, project detail and all writes outside session revocation retain their existing Go paths.
+
+## Revocation verification, 26 December 2026
+
+On the migration branch, the local Robot Framework 7.4.2 run on PostgreSQL 16.16 passed nine public scenarios, eleven authenticated-read scenarios and twelve revocation scenarios. The two authenticated suites passed again in UTC. Each timezone included 26 sequential write comparisons with full response and state checks, two further unavailable-database comparisons, concurrent requests and a verified Go restart. Database-generated row IDs and timestamps differ by design. The comparisons require the same session flags, HMAC links, head revision, audit metadata and outbox payloads.
+
+The local Vite/browser check signed in through Go, stopped that disposable Go process, revoked another session through Rust, refreshed the list and signed out. Both mutations returned 204. The database recorded two new audit events and two corresponding jobs. Go accepted the chain at restart and rejected the old login. New sign-in and provider discovery still require the Go API. External release acceptance, large production histories and coordinated key rotation remain open.

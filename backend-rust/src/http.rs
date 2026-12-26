@@ -6,15 +6,33 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use std::{net::SocketAddr, sync::Arc};
+use uuid::Uuid;
+
+pub(crate) fn parse_uuid(raw: &str) -> Option<Uuid> {
+    // google/uuid v1.6.0 Parse accepts a case-insensitive URN prefix and
+    // examines only the interior UUID for 38-byte legacy wrappers.
+    let inner = match raw.len() {
+        32 | 36 => raw,
+        38 => raw.get(1..37)?,
+        45 if raw.get(..9)?.eq_ignore_ascii_case("urn:uuid:") => raw.get(9..)?,
+        _ => return None,
+    };
+    Uuid::parse_str(inner).ok()
+}
 
 #[derive(Clone)]
 pub(crate) struct Policy {
     origins: Vec<HeaderValue>,
     limits: Arc<PeerLimiter>,
+    session_writes: bool,
 }
 
 impl Policy {
-    pub(crate) fn new(origins: String, limits: Arc<PeerLimiter>) -> Result<Self, &'static str> {
+    pub(crate) fn new(
+        origins: String,
+        limits: Arc<PeerLimiter>,
+        session_writes: bool,
+    ) -> Result<Self, &'static str> {
         let origins = origins
             .split(',')
             .map(str::trim)
@@ -26,7 +44,11 @@ impl Policy {
                 HeaderValue::from_str(origin).map_err(|_| "invalid CORS origin")
             })
             .collect::<Result<_, _>>()?;
-        Ok(Self { origins, limits })
+        Ok(Self {
+            origins,
+            limits,
+            session_writes,
+        })
     }
 }
 
@@ -45,7 +67,9 @@ pub(crate) async fn apply(
         StatusCode::NO_CONTENT.into_response()
     } else if !policy.limits.allows(peer.ip()) {
         rate_limited()
-    } else if request.method() != Method::GET {
+    } else if !(request.method() == Method::GET
+        || (policy.session_writes && matches!(*request.method(), Method::POST | Method::DELETE)))
+    {
         (StatusCode::NOT_FOUND, "404 page not found").into_response()
     } else {
         next.run(request).await
@@ -57,7 +81,14 @@ pub(crate) async fn apply(
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
     }
     for (name, value) in [
-        ("access-control-allow-methods", "GET, OPTIONS"),
+        (
+            "access-control-allow-methods",
+            if policy.session_writes {
+                "GET, POST, DELETE, OPTIONS"
+            } else {
+                "GET, OPTIONS"
+            },
+        ),
         (
             "access-control-allow-headers",
             "Content-Type, Authorization, X-API-Key, Idempotency-Key",

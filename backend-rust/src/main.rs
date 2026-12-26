@@ -1,8 +1,10 @@
 mod agent_status;
+mod audit_chain;
 mod embed;
 mod http;
 mod metadata;
 mod session_auth;
+mod session_writer;
 
 use axum::{Json, Router, http::StatusCode, middleware, response::IntoResponse, routing::get};
 use serde_json::json;
@@ -24,6 +26,7 @@ struct AppState {
     pool: PgPool,
     started: Instant,
     embed_limit: Arc<embed::PeerLimiter>,
+    writer: Option<Arc<session_writer::SessionWriter>>,
 }
 
 fn health(state: &AppState, ready: bool) -> serde_json::Value {
@@ -47,18 +50,26 @@ async fn liveness(
 async fn readiness(
     axum::extract::State(state): axum::extract::State<AppState>,
 ) -> impl IntoResponse {
-    let ping = tokio::time::timeout(
-        Duration::from_secs(2),
-        sqlx::query("SELECT 1").execute(&state.pool),
-    )
-    .await;
-    if matches!(ping, Ok(Ok(_))) {
-        (StatusCode::OK, Json(health(&state, true)))
-    } else {
-        (
+    let check = async {
+        sqlx::query("SELECT 1").execute(&state.pool).await.ok()?;
+        let writer_ready = match &state.writer {
+            Some(writer) => writer.ready().await,
+            None => true,
+        };
+        Some(writer_ready)
+    };
+    match tokio::time::timeout(Duration::from_secs(2), check).await {
+        Ok(Some(true)) => (StatusCode::OK, Json(health(&state, true))),
+        Ok(Some(false)) => (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"status":"unavailable","database":"disconnected"})),
-        )
+            Json(
+                json!({"status":"unavailable", "database":"connected", "session_revocation":"unavailable"}),
+            ),
+        ),
+        _ => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"status":"unavailable", "database":"disconnected"})),
+        ),
     }
 }
 
@@ -69,17 +80,42 @@ async fn docs() -> impl IntoResponse {
     )
 }
 
-// Gin redirects the trailing slash on registered GET routes, preserving the query.
-async fn canonical_get(uri: axum::http::Uri) -> impl IntoResponse {
+// Gin preserves the query and uses 307 for a write so the method survives.
+async fn canonical(method: axum::http::Method, uri: axum::http::Uri) -> impl IntoResponse {
     let path = uri.path().trim_end_matches('/');
     let location = match uri.query() {
         Some(query) => format!("{path}?{query}"),
         None => path.to_owned(),
     };
     (
-        StatusCode::MOVED_PERMANENTLY,
+        if method == axum::http::Method::GET {
+            StatusCode::MOVED_PERMANENTLY
+        } else {
+            StatusCode::TEMPORARY_REDIRECT
+        },
         [(axum::http::header::LOCATION, location)],
     )
+}
+
+fn feature(name: &'static str) -> Result<bool, &'static str> {
+    match env::var(name).as_deref() {
+        Ok("1") => Ok(true),
+        Err(env::VarError::NotPresent) | Ok("0") => Ok(false),
+        _ => Err("Rust feature flags must be 0 or 1"),
+    }
+}
+
+fn local_database(dsn: &str) -> Result<PgConnectOptions, &'static str> {
+    let options: PgConnectOptions = dsn.parse().map_err(|_| "invalid database configuration")?;
+    if options.get_socket().is_none()
+        && !options
+            .get_host()
+            .parse::<IpAddr>()
+            .is_ok_and(|host| host.is_loopback())
+    {
+        return Err("use a local Unix socket or numeric loopback database address");
+    }
+    Ok(options)
 }
 
 async fn run() -> Result<(), &'static str> {
@@ -92,15 +128,19 @@ async fn run() -> Result<(), &'static str> {
     }
     let dsn = env::var("KEEPSAVE_RUST_DATABASE_URL")
         .map_err(|_| "set KEEPSAVE_RUST_DATABASE_URL for the public read role")?;
-    let options: PgConnectOptions = dsn.parse().map_err(|_| "invalid database configuration")?;
-    if options.get_socket().is_none()
-        && !options
-            .get_host()
-            .parse::<IpAddr>()
-            .is_ok_and(|host| host.is_loopback())
-    {
-        return Err("use a local Unix socket or numeric loopback database address");
+    let options = local_database(&dsn)?;
+    let reads = feature("KEEPSAVE_RUST_AUTH_READS")?;
+    let writes = feature("KEEPSAVE_RUST_SESSION_REVOCATION")?;
+    if writes && !reads {
+        return Err("session revocation requires authenticated reads");
     }
+    let writer = if writes {
+        Some(Arc::new(
+            session_writer::SessionWriter::load(&options).await?,
+        ))
+    } else {
+        None
+    };
     let options = options.options([
         ("statement_timeout", "2000"),
         ("lock_timeout", "1000"),
@@ -124,29 +164,35 @@ async fn run() -> Result<(), &'static str> {
     let state = AppState {
         pool,
         started: Instant::now(),
+        writer,
         embed_limit: Arc::new(embed::PeerLimiter::default()),
     };
     let limits = Arc::new(embed::PeerLimiter::new(100, Duration::from_secs(1), 200));
-    let policies = http::Policy::new(env::var("CORS_ORIGINS").unwrap_or_default(), limits)?;
+    let policies = http::Policy::new(env::var("CORS_ORIGINS").unwrap_or_default(), limits, writes)?;
     let app = Router::new()
         .route("/healthz", get(liveness))
         .route("/readyz", get(readiness))
         .route("/api/docs", get(docs))
         .route("/api/v1/embed-config/{id}", get(embed::get))
-        .route("/healthz/", get(canonical_get))
-        .route("/readyz/", get(canonical_get))
-        .route("/api/docs/", get(canonical_get))
-        .route("/api/v1/embed-config/{id}/", get(canonical_get));
-    let app = match env::var("KEEPSAVE_RUST_AUTH_READS").as_deref() {
-        Ok("1") => app
-            .route("/api/v1/projects", get(metadata::projects))
+        .route("/healthz/", get(canonical))
+        .route("/readyz/", get(canonical))
+        .route("/api/docs/", get(canonical))
+        .route("/api/v1/embed-config/{id}/", get(canonical));
+    let app = if reads {
+        app.route("/api/v1/projects", get(metadata::projects))
             .route("/api/v1/account/sessions", get(metadata::sessions))
-            .route("/api/v1/projects/", get(canonical_get))
-            .route("/api/v1/account/sessions/", get(canonical_get)),
-        Err(env::VarError::NotPresent) | Ok("0") => app,
-        _ => return Err("KEEPSAVE_RUST_AUTH_READS must be 0 or 1"),
+            .route("/api/v1/projects/", get(canonical))
+            .route("/api/v1/account/sessions/", get(canonical))
+    } else {
+        app
+    };
+    let app = if writes {
+        app.merge(session_writer::routes())
+    } else {
+        app
     };
     let app = app
+        .method_not_allowed_fallback(|| async { (StatusCode::NOT_FOUND, "404 page not found") })
         .layer(middleware::from_fn_with_state(policies, http::apply))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(addr)

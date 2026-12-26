@@ -4,7 +4,7 @@ use uuid::Uuid;
 
 use crate::{
     AppState,
-    session_auth::{ReadError, authenticate},
+    session_auth::{ApiError, authenticate},
 };
 
 // PostgreSQL's JSON renderer retains the connection zone and trims fractional
@@ -19,7 +19,7 @@ fn timestamp(wire: &str) -> String {
 pub(crate) async fn projects(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<Value>, ReadError> {
+) -> Result<Json<Value>, ApiError> {
     let (human, mut tx) = authenticate(&state.pool, &headers).await?;
     let rows = sqlx::query_as::<
         _,
@@ -47,8 +47,8 @@ pub(crate) async fn projects(
     .bind(human.user_id)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|_| ReadError::Projection)?;
-    tx.commit().await.map_err(|_| ReadError::Projection)?;
+    .map_err(|_| ApiError::Internal)?;
+    tx.commit().await.map_err(|_| ApiError::Internal)?;
     let projects: Vec<Value> = rows.into_iter().map(|(id, name, description, owner, origins, embed, created, updated)| {
         json!({"id":id,"name":name,"description":description,"owner_id":owner,"allowed_origins":origins,
                "embed_policy_enabled":embed,"created_at":timestamp(&created),"updated_at":timestamp(&updated)})
@@ -59,7 +59,7 @@ pub(crate) async fn projects(
 pub(crate) async fn sessions(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> Result<Json<Value>, ReadError> {
+) -> Result<Json<Value>, ApiError> {
     let (human, mut tx) = authenticate(&state.pool, &headers).await?;
     let rows = sqlx::query_as::<_, (Uuid, String, String, String, String, String)>(
         "SELECT id, to_json(created_at) #>> '{}', to_json(expires_at) #>> '{}',
@@ -71,8 +71,8 @@ pub(crate) async fn sessions(
     .bind(human.user_id)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|_| ReadError::Projection)?;
-    tx.commit().await.map_err(|_| ReadError::Projection)?;
+    .map_err(|_| ApiError::Internal)?;
+    tx.commit().await.map_err(|_| ApiError::Internal)?;
     let sessions: Vec<Value> = rows.into_iter().map(|(id, created, expires, status, ip, ua)| {
         json!({"id":id,"current":id == human.session_id,"status":status,"created_at":timestamp(&created),
                "expires_at":timestamp(&expires),"ip_address":ip,"user_agent":ua})

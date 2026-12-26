@@ -111,22 +111,35 @@ class AuthParity:
         zone = os.getenv('KEEPSAVE_PARITY_TIMEZONE', 'Asia/Bangkok')
         if zone not in ('UTC', 'Asia/Bangkok', 'America/New_York'):
             raise ValueError('unsupported fixture timezone')
-        binary = Path(os.environ['KEEPSAVE_GO_TEST_BINARY']).resolve(strict=True)
+        self.go_binary = Path(os.environ['KEEPSAVE_GO_TEST_BINARY']).resolve(strict=True)
+        self.zone = zone
+        self.master = secrets.token_bytes(32)
+        self.jwt_secret = secrets.token_hex(32)
         f = self.fixture
         f._create_private_cluster()
+        self._start_go()
+        f._sql(GRANTS)
+        grants_file = Path(__file__).resolve().parents[1] / 'sql/authenticated-read-grants.sql'
+        f._sql("\\set reader parity_reader\n" + grants_file.read_text())
+        f._start_rust_api('parity_reader', {'KEEPSAVE_RUST_AUTH_READS': '1',
+                                            'KEEPSAVE_RUST_RESPONSE_TIMEZONE': zone})
+        self._seed()
+
+    def _start_go(self, database='postgres'):
+        f = self.fixture
         with socket.socket() as reservation:
             reservation.bind(('127.0.0.1', 0))
             self.go_port = reservation.getsockname()[1]
         # lib/pq gives the authority host precedence over the query parameter.
         # Keep it empty for the Unix socket, and pin PGHOST to that same directory.
-        go_url = 'postgresql:///postgres?' + urlencode({
+        go_url = f'postgresql:///{database}?' + urlencode({
             'user': 'fixture_admin', 'host': str(f.root), 'port': f.pg_port, 'sslmode': 'disable',
-            'TimeZone': zone})
+            'TimeZone': self.zone})
         env = {**f.env, 'PORT': str(self.go_port), 'DATABASE_URL': go_url, 'PGHOST': str(f.root),
-               'MASTER_KEY': base64.b64encode(secrets.token_bytes(32)).decode(),
-               'JWT_SECRET': secrets.token_hex(32), 'JWT_ALG_VERIFY': 'RS256',
+               'MASTER_KEY': base64.b64encode(self.master).decode(),
+               'JWT_SECRET': self.jwt_secret, 'JWT_ALG_VERIFY': 'RS256',
                'DB_MAX_OPEN_CONNS': '4', 'DB_MAX_IDLE_CONNS': '1'}
-        self.go = subprocess.Popen([str(binary)], cwd=f.root, env=env, stdin=subprocess.DEVNULL,
+        self.go = subprocess.Popen([str(self.go_binary)], cwd=f.root, env=env, stdin=subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    start_new_session=True)
         self.boot_log = tempfile.TemporaryFile(dir=f.root)
@@ -146,12 +159,6 @@ class AuthParity:
             self.drain.join(timeout=2)
             raise RuntimeError('Go startup failed: ' + self._boot_diagnostic())
         self.ready.set()
-        f._sql(GRANTS)
-        grants_file = Path(__file__).resolve().parents[1] / 'sql/authenticated-read-grants.sql'
-        f._sql("\\set reader parity_reader\n" + grants_file.read_text())
-        f._start_rust_api('parity_reader', {'KEEPSAVE_RUST_AUTH_READS': '1',
-                                            'KEEPSAVE_RUST_RESPONSE_TIMEZONE': zone})
-        self._seed()
 
     def _drain_boot_output(self):
         # Keep at most 32 KiB before readiness in an unlinked, mode-0600 file.
@@ -191,13 +198,17 @@ class AuthParity:
     @keyword
     def stop_parity_stack(self):
         try:
-            self.fixture._stop(self.go, signal.SIGTERM)
-            if self.go is not None:
-                self.drain.join(timeout=2)
-                self.go.stdout.close()
-                self.boot_log.close()
+            self._stop_go()
         finally:
             self.fixture.remove_private_database()
+
+    def _stop_go(self):
+        if self.go is not None:
+            self.fixture._stop(self.go, signal.SIGTERM)
+            self.drain.join(timeout=2)
+            self.go.stdout.close()
+            self.boot_log.close()
+            self.go = None
 
     def _go(self, method, path, expected, headers=None, payload=None):
         status, body = request(self.go_port, method, path, headers, payload)
@@ -397,14 +408,18 @@ class AuthParity:
             for path in READS:
                 self._compare(path, bearer('.'.join((prefix, payload, signature))), 401, INVALID)
 
-    @keyword
-    def leased_agent_tokens_cannot_list_human_metadata(self):
+    def _issue_agent(self):
         path = PROJECTS + '/' + self.project_ids['personal']
         headers = {'X-API-Key': self.key}
         lease = self._go('POST', path + '/leases', 201, headers,
                          {'environment': 'alpha', 'secret_keys': ['TEST_KEY'], 'duration_minutes': 5})
         minted = self._go('POST', path + '/agent-token', 201, headers,
                           {'lease_id': lease['lease']['id'], 'duration_minutes': 1})
+        return path, headers, lease, minted
+
+    @keyword
+    def leased_agent_tokens_cannot_list_human_metadata(self):
+        path, headers, lease, minted = self._issue_agent()
         denied = {'error': {'code': 403, 'message': 'agent token not permitted for this operation'}}
         for read in READS:
             self._compare(read, bearer(minted['token']), 403, denied)
@@ -430,6 +445,11 @@ class AuthParity:
 
     @keyword
     def read_role_excludes_private_columns_and_writes(self):
+        token = self.people['alice'][1]
+        for method, path in [('POST', '/api/v1/auth/logout'), ('DELETE', SESSIONS + '/' + session_id(token))]:
+            status, _, _ = self.fixture._request(path, method, headers=bearer(token))
+            assert status == 404, 'read-only API exposed a session mutation'
+        self._compare(SESSIONS, bearer(token), 200)
         result = self.fixture._sql("""
             SELECT has_column_privilege(current_user,'jwt_keys','private_key_encrypted','SELECT'),
                    has_column_privilege(current_user,'projects','encrypted_dek','SELECT'),
