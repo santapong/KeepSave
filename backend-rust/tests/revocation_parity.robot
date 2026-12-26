@@ -40,3 +40,6 @@ A revoke already waiting behind logout must lose authority
 
 Database outage refuses both actions and preserves the original sessions
     Outage Prevents Revocation Without Losing The Session
+
+Revoking a session ends both metadata reads with all Rust switches enabled
+    Combined Profile Denies Revoked Metadata Reads

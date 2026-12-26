@@ -55,7 +55,7 @@ class RevocationParity(AuthParity):
         self.caller = bearer(token)
         self.targets = {case: self._login('alice') for case in (
             'selected', 'logout', 'self', 'expired', 'audit', 'outbox', 'concurrent', 'mixed',
-            'waiting', 'survivor', 'inactive', 'independent',
+            'waiting', 'survivor', 'inactive', 'independent', 'metadata',
         )}
         self.bob_target = self._login('bob')
         self._go('POST', LOGOUT, 204, bearer(self.targets['inactive']))
@@ -66,6 +66,14 @@ class RevocationParity(AuthParity):
                  {'name': 'Robot <A&B> – รายงาน\u2028end', 'description': 'synthetic'})
         expired = session_id(self.targets['expired'])
         f._sql(f"UPDATE session_tokens SET expires_at=now()-interval '1 day' WHERE id='{expired}';")
+
+        # The combined profile must deny the same live Go-created journal
+        # entry to a newly revoked caller, on both copies of the database.
+        self.detail = PROJECTS + '/' + self.project_ids['personal']
+        item = self._go('POST', self.detail + '/secrets', 201, self.caller, {
+            'key': 'PROFILE_CHECK', 'environment': 'alpha', 'value': secrets.token_hex(24),
+        })['secret']['id']
+        self.history = self.detail + '/secrets/' + str(uuid.UUID(item)) + '/versions'
 
         # Clone before either writer receives a revocation request. The same
         # credentials, target IDs, timestamps and starting chain are valid in both.
@@ -294,6 +302,25 @@ class RevocationParity(AuthParity):
         self._compare(SESSIONS, bearer(self.bob_target), 401, INVALID)
         self._compare(SESSIONS, bearer(self.targets['independent']), 401, INVALID)
         logger.info('Two independent writers appended contiguous events matching the serial Go reference.')
+
+    @keyword
+    def combined_profile_denies_revoked_metadata_reads(self):
+        f = self.fixture
+        f.stop_public_api()
+        grants = Path(__file__).resolve().parents[1] / 'sql/project-metadata-grants.sql'
+        f._sql("\\set reader parity_reader\n" + grants.read_text())
+        f._start_rust_api('parity_reader', {**self.writer_env, 'KEEPSAVE_RUST_PROJECT_METADATA': '1'})
+        f._json('/readyz', 200)
+        token = self.targets['metadata']
+        target = session_id(token)
+        for path in (self.detail, self.history):
+            self._compare(path, bearer(token), 200)
+        self._compare_mutation('DELETE', SESSIONS + '/' + target, self.caller, 204, changed=target)
+        for path in (self.detail, self.history):
+            self._compare(path, bearer(token), 401, INVALID)
+            self._compare(path, self.caller, 200)
+        self._compare(self.history, {'X-API-Key': self.key}, 200)
+        self._same_state()
 
     @keyword
     def outage_prevents_revocation_without_losing_the_session(self):

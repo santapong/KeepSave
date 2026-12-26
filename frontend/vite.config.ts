@@ -7,6 +7,8 @@ import { request } from 'node:http'
 const sessionsPath = '/api/v1/account/sessions'
 const logoutPath = '/api/v1/auth/logout'
 const revokePath = /^\/api\/v1\/account\/sessions\/[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i
+const projectMetadata = /^\/api\/v1\/projects\/([^/]+)(?:\/secrets\/([^/]+)\/versions)?\/?$/
+const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i
 
 function rustProxyEnabled(name: string) {
   const value = process.env[name]
@@ -15,11 +17,11 @@ function rustProxyEnabled(name: string) {
   throw new Error(name + ' must be 0 or 1')
 }
 
-// Separate development switches keep the credential-free public bridge usable
-// without delegating session reads or writes to the Rust listener.
+// The public, session and project routes have independent development switches.
 function rustDevProxy(): Plugin {
   let publicEnabled = false
   let sessionsEnabled = false
+  let projectsEnabled = false
   let port = '18080'
   return {
     name: 'keepsave-rust-dev-proxy',
@@ -28,31 +30,36 @@ function rustDevProxy(): Plugin {
     config() {
       publicEnabled = rustProxyEnabled('KEEPSAVE_RUST_PUBLIC_PROXY')
       sessionsEnabled = rustProxyEnabled('KEEPSAVE_RUST_SESSION_PROXY')
-      if (!publicEnabled && !sessionsEnabled) return
+      projectsEnabled = rustProxyEnabled('KEEPSAVE_RUST_PROJECT_PROXY')
+      if (!publicEnabled && !sessionsEnabled && !projectsEnabled) return
       port = process.env.KEEPSAVE_RUST_PUBLIC_PORT ?? '18080'
       if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) {
         throw new Error('KEEPSAVE_RUST_PUBLIC_PORT must be a port between 1 and 65535')
       }
     },
     configureServer(server) {
-      if (!publicEnabled && !sessionsEnabled) return
+      if (!publicEnabled && !sessionsEnabled && !projectsEnabled) return
       const loopback = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
       const localHost = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i
       server.middlewares.use((req, res, next) => {
-        const pathname = (req.url ?? '').split('?', 1)[0]
+        const url = req.url ?? ''
+        const pathname = url.split('?', 1)[0]
         // Classify the same decoded path the Go router would see. Only the
-        // canonical, unencoded spelling can be sent to the Rust session API.
+        // canonical, unencoded spelling can be sent to a protected Rust route.
         let decoded = pathname
-        if (sessionsEnabled && pathname.includes('%')) {
+        const projectGet = projectsEnabled && req.method === 'GET'
+        if ((sessionsEnabled || projectGet) && pathname.includes('%')) {
           try { decoded = decodeURIComponent(pathname) }
           catch { return reject(400, 'Invalid request path') }
         }
         const sessionRoute = sessionsEnabled && [sessionsPath, logoutPath].some(
           path => decoded === path || decoded.startsWith(path + '/'),
         )
+        const projectRoute = projectGet ? projectMetadata.exec(decoded) ?? projectMetadata.exec(pathname) : null
+        const protectedRoute = sessionRoute || !!projectRoute
         const publicRoute = publicEnabled && req.method === 'GET'
           && (pathname === '/api/docs' || /^\/api\/v1\/embed-config\/[^/\\#?]+$/.test(pathname))
-        if (!sessionRoute && !publicRoute) return next()
+        if (!protectedRoute && !publicRoute) return next()
 
         function reject(status: number, message: string) {
           if (res.destroyed || res.headersSent) return res.destroy()
@@ -61,39 +68,68 @@ function rustDevProxy(): Plugin {
         }
 
         // This middleware runs ahead of Vite's own host checks. A malformed
-        // session operation must never fall through to a different backend.
+        // protected operation must never fall through to a different backend.
         const host = req.headers.host ?? ''
         const local = loopback.has(req.socket.remoteAddress ?? '') && localHost.test(host)
         const hasBody = !!req.headers['transfer-encoding'] || Number(req.headers['content-length'] ?? 0) !== 0
-        if (sessionRoute) {
-          if (decoded !== pathname) return reject(404, 'Session route unavailable')
+        const headers: Record<string, string> = {}
+        let upstreamPath = pathname
+        if (protectedRoute) {
+          const route = sessionRoute ? 'Session route unavailable' : 'Project route unavailable'
+          if (decoded !== pathname) return reject(404, route)
           const scheme = 'encrypted' in req.socket && req.socket.encrypted ? 'https://' : 'http://'
           const origin = req.headers.origin
           if (!local || (origin !== undefined && origin !== scheme + host)) {
-            return reject(403, 'Local session request required')
+            return reject(403, sessionRoute ? 'Local session request required' : 'Local project request required')
           }
-          const allowed = (req.method === 'GET' && pathname === sessionsPath)
-            || (req.method === 'POST' && pathname === logoutPath)
-            || (req.method === 'DELETE' && revokePath.test(pathname))
-          if (!allowed) return reject(404, 'Session route unavailable')
+          if (sessionRoute) {
+            const allowed = (req.method === 'GET' && pathname === sessionsPath)
+              || (req.method === 'POST' && pathname === logoutPath)
+              || (req.method === 'DELETE' && revokePath.test(pathname))
+            if (!allowed) return reject(404, route)
+          }
           if (hasBody || (req.headersDistinct.authorization?.length ?? 0) > 1) {
-            return reject(400, 'Invalid session request')
+            return reject(400, sessionRoute ? 'Invalid session request' : 'Invalid project request')
+          }
+          if (projectRoute) {
+            const [, project, secret] = projectRoute
+            if (!uuid.test(project) || (secret && !uuid.test(secret)) || pathname.endsWith('/')) {
+              return reject(404, route)
+            }
+            if (secret) {
+              const keys = req.headersDistinct['x-api-key'] ?? []
+              if (keys.length > 1) return reject(400, 'Invalid project request')
+              if (keys[0]) headers['X-API-Key'] = keys[0]
+              const environment = new URLSearchParams(url.slice(pathname.length)).get('environment')
+              if (environment) {
+                if (!/^(alpha|uat|prod)$/i.test(environment)) return reject(400, 'Invalid environment')
+                upstreamPath += '?environment=' + environment
+              }
+            }
+          }
+          // Go ignores API keys on project detail and gives a nonempty key
+          // priority over Bearer on history. Send only the selected credential.
+          if (!headers['X-API-Key'] && req.headers.authorization) {
+            if (projectRoute && !req.headers.authorization.startsWith('Bearer ')) {
+              return reject(401, 'invalid authorization format')
+            }
+            headers.Authorization = req.headers.authorization
           }
         } else if (!local || hasBody) {
           return next()
         }
 
         if (Number(port) === req.socket.localPort) return reject(502, 'Rust proxy port conflict')
-        // Reconstruct one request. Only the session paths carry Authorization.
+        // Reconstruct one request from the allowlisted fields.
         // node:http does not follow redirects or replay an interrupted write.
-        const unavailable = () => reject(502, sessionRoute ? 'Rust session API unavailable' : 'Rust public API unavailable')
+        const unavailable = () => reject(502, sessionRoute ? 'Rust session API unavailable'
+          : projectRoute ? 'Rust project API unavailable' : 'Rust public API unavailable')
         const upstream = request({
-          hostname: '127.0.0.1', port, path: pathname, method: req.method,
-          headers: sessionRoute && req.headers.authorization ? { Authorization: req.headers.authorization } : {},
+          hostname: '127.0.0.1', port, path: upstreamPath, method: req.method, headers,
           signal: AbortSignal.timeout(5000),
         }, (reply) => {
           const status = reply.statusCode ?? 502
-          if (sessionRoute && status >= 200 && status < 400
+          if (protectedRoute && status >= 200 && status < 400
             && status !== (req.method === 'GET' ? 200 : 204)) {
             reply.resume()
             return unavailable()
@@ -105,7 +141,7 @@ function rustDevProxy(): Plugin {
             const value = reply.headers[name]
             if (value !== undefined) res.setHeader(name, value)
           }
-          if (sessionRoute) res.setHeader('Cache-Control', 'no-store')
+          if (protectedRoute) res.setHeader('Cache-Control', 'no-store')
           reply.on('error', () => res.destroy())
           reply.pipe(res)
         })

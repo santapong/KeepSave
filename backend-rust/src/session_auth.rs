@@ -32,11 +32,14 @@ struct Claims {
     lease_id: Option<Uuid>,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) enum ApiError {
+    Legacy(StatusCode, &'static str),
     NoBearer,
     BadFormat,
     Invalid,
     AgentForbidden,
+    Forbidden,
     NotFound,
     Reauthentication,
     Storage,
@@ -46,6 +49,8 @@ pub(crate) enum ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
+            Self::Legacy(status, message) => (status, message),
+            Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
             Self::NoBearer => (StatusCode::UNAUTHORIZED, "authorization header required"),
             Self::BadFormat => (StatusCode::UNAUTHORIZED, "invalid authorization format"),
             Self::Invalid => (StatusCode::UNAUTHORIZED, "invalid or expired token"),
@@ -64,6 +69,7 @@ impl IntoResponse for ApiError {
         let mut detail = json!({ "code": status.as_u16(), "message": message });
         let code = match self {
             Self::Internal => Some("INTERNAL"),
+            Self::Forbidden => Some("FORBIDDEN"),
             Self::Storage => Some("SERVICE_UNAVAILABLE"),
             Self::NotFound => Some("NOT_FOUND"),
             Self::Reauthentication => Some("UNAUTHORIZED"),
@@ -103,7 +109,8 @@ pub(crate) async fn authenticate(
         .filter(|kid| !kid.is_empty())
         .ok_or(ApiError::Invalid)?;
 
-    // The caller uses this snapshot to select its response, then commits before delivery.
+    // List reads select from this snapshot. Operations that must wait for
+    // authority locks recheck the session in a fresh transaction afterwards.
     let mut tx = pool
         .begin_with("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .await

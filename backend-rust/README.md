@@ -24,6 +24,35 @@ Set `KEEPSAVE_RUST_RESPONSE_TIMEZONE` to the PostgreSQL session timezone used by
 
 The public-only setup needs the four project columns described below. For authenticated reads, provision a dedicated non-owner login and the column grants exercised by the differential fixture, covering project metadata, organization membership, public verification keys and the session records needed to verify and list current authority. Agent status checking also reads lease, parent-key scope and revocation metadata to match Go's 401/403 distinction. The role needs neither write privileges nor access to password hashes, private signing keys, vault DEKs or stored secret values. [Read-role grants](sql/authenticated-read-grants.sql)
 
+## Project detail and revision history
+
+Set `KEEPSAVE_RUST_AUTH_READS=1` and `KEEPSAVE_RUST_PROJECT_METADATA=1` on the local Rust server. Both new routes are off by default. They require the PostgreSQL journal and the RS256 profile described above.
+
+| Method and path | Access and response |
+| --- | --- |
+| GET /api/v1/projects/{id} | A human session with personal ownership or active organization membership at viewer level or above. Returns the same eight project fields as the list, under `project`. |
+| GET /api/v1/projects/{id}/secrets/{secretId}/versions | A human with project access or a scoped API key. Returns up to 100 entries, newest first. Each contains `revision`, `operation`, `created_at` and `actor_id` when present. |
+
+A nonempty X-API-Key takes precedence over a Bearer token on history, including when the key is invalid. The key needs read scope for the project, environment and actual secret name. A mismatched name or stored environment gets the same 404 as a missing live secret. An authorized human can see a deletion revision. Both routes recheck access after acquiring the same ordered PostgreSQL locks as Go. See the [handlers](src/project_metadata.rs) and [key checks](src/project_metadata/key.rs).
+
+Have a trusted database owner apply the [authenticated read grants](sql/authenticated-read-grants.sql) and then install the [metadata grants and functions](sql/project-metadata-grants.sql) once on the same local database. Use a dedicated non-owner login with CONNECT. For example, from this directory with psql configured for the disposable database and an existing login named `metadata_reader`, run
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -v reader=metadata_reader -f sql/authenticated-read-grants.sql
+psql -X -v ON_ERROR_STOP=1 -v reader=metadata_reader -f sql/project-metadata-grants.sql
+```
+
+The database functions resolve a presented key digest and take row locks without granting UPDATE. The reader can see secret names for scope checks. It has no grants for encrypted values, nonces, stored API-key hashes or vault keys. Startup refuses a missing function or incorrect effective privileges. A live grant mismatch makes `/readyz` return 503. Keep the reader separate from the optional session writer. [Privilege checks](sql/check-project-metadata.sql)
+
+For the local React app, keep the relative API base and start Vite from the frontend directory with
+
+```sh
+KEEPSAVE_RUST_PROJECT_PROXY=1 KEEPSAVE_RUST_PUBLIC_PORT=18080 \
+KEEPSAVE_API_PROXY=http://127.0.0.1:8080 npm run dev -- --host 127.0.0.1
+```
+
+This switch forwards only body-free GETs with canonical UUID paths and the selected credential to a trusted loopback listener. History can include the first `environment` query value from `alpha`, `uat` or `prod`. Other query fields are dropped. A failed Rust request is never replayed against Go. Sign in with a synthetic account, open a project, then choose **History** next to an Alpha secret. The project list, live secret list, individual values and restore actions still use Go. To roll back, unset `KEEPSAVE_RUST_PROJECT_PROXY` and restart Vite, then drain Rust and disable `KEEPSAVE_RUST_PROJECT_METADATA`. No journal conversion is needed.
+
 ## Session revocation and logout
 
 Both writes are disabled by default. They use the same tracked human session and RS256 policy as the read API.
@@ -119,13 +148,15 @@ Build the reference server from the same checkout. Supply PG_BIN, KEEPSAVE_RUST_
 ```sh
 (cd backend && CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$KEEPSAVE_GO_TEST_BINARY" ./cmd/server)
 unshare --user --map-current-user --net --keep-caps sh -ec \
-  'ip link set lo up; exec python3 -m robot --outputdir "$1" backend-rust/tests/auth_parity.robot backend-rust/tests/revocation_parity.robot' \
+  'ip link set lo up; exec python3 -m robot --outputdir "$1" backend-rust/tests/auth_parity.robot backend-rust/tests/revocation_parity.robot backend-rust/tests/metadata_parity.robot' \
   parity "$REPORT_DIR"
 ```
 
 Set REPORT_DIR to a fresh local report directory. The suite creates a private PostgreSQL cluster, starts Go to run its actual migrations, issues synthetic accounts and credentials via the Go API, and starts Rust with a separate read-only role. Each comparison sends the same request to each binary and checks HTTP status, complete parsed JSON and the scenario's expected result. Reports log the route and statuses. [Scenarios](tests/auth_parity.robot)
 
 The [revocation suite](tests/revocation_parity.robot) clones the seeded database before either implementation changes it. It compares identical authenticated requests, session status, exact HMAC head and revision, audit contents and outbox events. Each implementation generates its own row IDs and timestamps. Controlled failures check rollback and recovery. A lock-order test reproduces a revoke waiting behind a successful logout. Go restarts against the Rust database to verify the final chain. Run with `KEEPSAVE_PARITY_TIMEZONE=Asia/Bangkok` and again with `KEEPSAVE_PARITY_TIMEZONE=UTC`, each using a fresh report directory. The fixture supplies both private URLs and a generated audit key.
+
+The [metadata suite](tests/metadata_parity.robot) uses the same Go-migrated database for both servers. It compares HTTP status and complete parsed JSON against Go and checks the expected outcomes independently. It covers every organization role, credential precedence, scoped keys, deleted history, a 101-revision Go journal, a separate synthetic tombstone with no actor, missing and excessive privileges, outage and recovery. For concurrent checks it observes both requests blocked on the same subject in PostgreSQL before changing authority. The revocation suite also enables both features together on cloned state, revokes a login, and tests both readers with the revoked login and a surviving sibling.
 
 ## Public milestone on 3 December 2026
 
@@ -137,10 +168,16 @@ The application source for this branch starts at 24da425. The older November fro
 
 The authenticated suite ran ten scenarios against an unmodified Go server built from this repository and the Rust candidate, on PostgreSQL 16.15. In each of Asia/Bangkok and UTC, 43 paired requests matched on HTTP status and parsed JSON: 15 successes, 24 unauthorized, two forbidden and two service-unavailable responses. Nine public-route regressions also passed. The tests use Go-issued human sessions, a scoped API key and a Go-issued leased agent credential. They exercise stored-session expiry and hash mismatches, logout, loss of membership, live and revoked agent leases, and database outage/recovery.
 
-The supported comparison uses synchronized RS256 verification keys. Rust reads key status from PostgreSQL on each request. Go keeps its loaded keys in memory, so rotation across running instances and restart behavior require a separate comparison before an external cutover. A database outage can also change the precise refusal status for an invalid signature: Rust needs the public key lookup before checking it. Both services deny access. Plaintext vault reads, project detail and all writes outside session revocation retain their existing Go paths.
+The supported comparison uses synchronized RS256 verification keys. Rust reads key status from PostgreSQL on each request. Go keeps its loaded keys in memory, so rotation across running instances and restart behavior require a separate comparison before an external cutover. A database outage can also change the precise refusal status for an invalid signature because Rust needs the public key lookup before checking it. Both services deny access. Plaintext vault reads and all writes outside session revocation retain their existing Go paths.
 
 ## Revocation verification, 26 December 2026
 
 On the migration branch, the local Robot Framework 7.4.2 run on PostgreSQL 16.16 passed nine public scenarios, eleven authenticated-read scenarios and twelve revocation scenarios. The two authenticated suites passed again in UTC. Each timezone included 26 sequential write comparisons with full response and state checks, two further unavailable-database comparisons, concurrent requests and a verified Go restart. Database-generated row IDs and timestamps differ by design. The comparisons require the same session flags, HMAC links, head revision, audit metadata and outbox payloads.
 
 The local Vite/browser check signed in through Go, stopped that disposable Go process, revoked another session through Rust, refreshed the list and signed out. Both mutations returned 204. The database recorded two new audit events and two corresponding jobs. Go accepted the chain at restart and rejected the old login. New sign-in and provider discovery still require the Go API. External release acceptance, large production histories and coordinated key rotation remain open.
+
+## Project and revision verification, 26 December 2026
+
+KeepSave #224 passed all 52 Robot Framework 7.4.2 scenarios separately in Asia/Bangkok and UTC on PostgreSQL 16.16. Each run included nine public tests, eleven authenticated list tests, thirteen session tests and nineteen metadata tests. Across the metadata and combined session scenarios, each timezone included 42 project-detail and 85 history comparisons against the unmodified Go server. HTTP status and parsed JSON matched on all 127 pairs. Six pairs per run waited for a database lock while membership, session or API-key access changed.
+
+A visible browser using Vite and synthetic accounts exercised sign-in, project selection and the history panel. Loopback observers verified that Go handled login and secret listing, while Rust served project detail and revision summaries. The panel showed the update and creation in descending order without the test value. The check left restore untouched. These results cover the local PostgreSQL profile. Production routing, key rotation across running instances, and alternate database engines require separate acceptance.

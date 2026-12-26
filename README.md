@@ -37,7 +37,7 @@ changes remain on the integration line. See the
 `app.keepsave.draveniq.dev` is the intended application origin; this backend work
 has not deployed it.
 
-The [Rust backend migration](backend-rust/README.md) includes the public widget bootstrap, API document, health probes and opt-in project and session lists, session revocation and logout. Go issues sessions and serves the rest of the authenticated application.
+The [Rust backend migration](backend-rust/README.md) includes the public widget bootstrap, API document and health probes. Local opt-ins add project and session lists, session revocation, logout, project detail and secret revision metadata. Go still issues credentials, reads secret values and handles vault writes and restores.
 
 ## Developer guides and interface checks
 

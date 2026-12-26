@@ -53,10 +53,14 @@ fn lease_keys_allowed(scopes: &[String], keys: &[String]) -> bool {
         if key.contains('*') {
             return key == "*" && unrestricted;
         }
-        scopes.iter().any(|scope| {
-            let (action, pattern) = scope.split_once(':').unwrap_or((scope, ""));
-            action == "read" && matches_key(pattern, key)
-        })
+        read_allowed(scopes, key)
+    })
+}
+
+pub(crate) fn read_allowed(scopes: &[String], key: &str) -> bool {
+    scopes.iter().any(|scope| {
+        let (action, pattern) = scope.split_once(':').unwrap_or((scope, ""));
+        action == "read" && matches_key(pattern, key)
     })
 }
 

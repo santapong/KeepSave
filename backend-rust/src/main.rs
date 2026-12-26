@@ -3,6 +3,7 @@ mod audit_chain;
 mod embed;
 mod http;
 mod metadata;
+mod project_metadata;
 mod session_auth;
 mod session_writer;
 
@@ -27,6 +28,7 @@ struct AppState {
     started: Instant,
     embed_limit: Arc<embed::PeerLimiter>,
     writer: Option<Arc<session_writer::SessionWriter>>,
+    project_metadata: bool,
 }
 
 fn health(state: &AppState, ready: bool) -> serde_json::Value {
@@ -56,16 +58,21 @@ async fn readiness(
             Some(writer) => writer.ready().await,
             None => true,
         };
-        Some(writer_ready)
+        let metadata_ready = !state.project_metadata || project_metadata::ready(&state.pool).await;
+        Some((writer_ready, metadata_ready))
     };
     match tokio::time::timeout(Duration::from_secs(2), check).await {
-        Ok(Some(true)) => (StatusCode::OK, Json(health(&state, true))),
-        Ok(Some(false)) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(
-                json!({"status":"unavailable", "database":"connected", "session_revocation":"unavailable"}),
-            ),
-        ),
+        Ok(Some((true, true))) => (StatusCode::OK, Json(health(&state, true))),
+        Ok(Some((writer_ready, metadata_ready))) => {
+            let mut status = json!({"status":"unavailable", "database":"connected"});
+            if !writer_ready {
+                status["session_revocation"] = "unavailable".into();
+            }
+            if !metadata_ready {
+                status["project_metadata"] = "unavailable".into();
+            }
+            (StatusCode::SERVICE_UNAVAILABLE, Json(status))
+        }
         _ => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"status":"unavailable", "database":"disconnected"})),
@@ -130,6 +137,10 @@ async fn run() -> Result<(), &'static str> {
         .map_err(|_| "set KEEPSAVE_RUST_DATABASE_URL for the public read role")?;
     let options = local_database(&dsn)?;
     let reads = feature("KEEPSAVE_RUST_AUTH_READS")?;
+    let project_metadata = feature("KEEPSAVE_RUST_PROJECT_METADATA")?;
+    if project_metadata && !reads {
+        return Err("project metadata requires authenticated reads");
+    }
     let writes = feature("KEEPSAVE_RUST_SESSION_REVOCATION")?;
     if writes && !reads {
         return Err("session revocation requires authenticated reads");
@@ -161,10 +172,14 @@ async fn run() -> Result<(), &'static str> {
         .max_connections(4)
         .acquire_timeout(Duration::from_secs(2))
         .connect_lazy_with(options);
+    if project_metadata && !project_metadata::ready(&pool).await {
+        return Err("project metadata privileges are invalid");
+    }
     let state = AppState {
         pool,
         started: Instant::now(),
         writer,
+        project_metadata,
         embed_limit: Arc::new(embed::PeerLimiter::default()),
     };
     let limits = Arc::new(embed::PeerLimiter::new(100, Duration::from_secs(1), 200));
@@ -183,6 +198,11 @@ async fn run() -> Result<(), &'static str> {
             .route("/api/v1/account/sessions", get(metadata::sessions))
             .route("/api/v1/projects/", get(canonical))
             .route("/api/v1/account/sessions/", get(canonical))
+    } else {
+        app
+    };
+    let app = if project_metadata {
+        app.merge(project_metadata::routes())
     } else {
         app
     };

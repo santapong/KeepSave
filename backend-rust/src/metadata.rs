@@ -9,11 +9,29 @@ use crate::{
 
 // PostgreSQL's JSON renderer retains the connection zone and trims fractional
 // zeros. Go uses Z for a zero offset and the numeric offset otherwise.
-fn timestamp(wire: &str) -> String {
+pub(crate) fn timestamp(wire: &str) -> String {
     match wire.strip_suffix("+00:00") {
         Some(utc) => format!("{utc}Z"),
         None => wire.to_owned(),
     }
+}
+
+pub(crate) type ProjectRow = (
+    Uuid,
+    String,
+    String,
+    Uuid,
+    Vec<String>,
+    bool,
+    String,
+    String,
+);
+
+pub(crate) fn project_json(row: ProjectRow) -> Value {
+    let (id, name, description, owner, origins, embed, created, updated) = row;
+    json!({"id":id, "name":name, "description":description, "owner_id":owner,
+           "allowed_origins":origins, "embed_policy_enabled":embed,
+           "created_at":timestamp(&created), "updated_at":timestamp(&updated)})
 }
 
 pub(crate) async fn projects(
@@ -21,19 +39,7 @@ pub(crate) async fn projects(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let (human, mut tx) = authenticate(&state.pool, &headers).await?;
-    let rows = sqlx::query_as::<
-        _,
-        (
-            Uuid,
-            String,
-            String,
-            Uuid,
-            Vec<String>,
-            bool,
-            String,
-            String,
-        ),
-    >(
+    let rows = sqlx::query_as::<_, ProjectRow>(
         "SELECT p.id, p.name, p.description, p.owner_id, p.allowed_origins,
                 p.embed_policy_enabled,
                 to_json(p.created_at) #>> '{}', to_json(p.updated_at) #>> '{}'
@@ -49,10 +55,7 @@ pub(crate) async fn projects(
     .await
     .map_err(|_| ApiError::Internal)?;
     tx.commit().await.map_err(|_| ApiError::Internal)?;
-    let projects: Vec<Value> = rows.into_iter().map(|(id, name, description, owner, origins, embed, created, updated)| {
-        json!({"id":id,"name":name,"description":description,"owner_id":owner,"allowed_origins":origins,
-               "embed_policy_enabled":embed,"created_at":timestamp(&created),"updated_at":timestamp(&updated)})
-    }).collect();
+    let projects: Vec<Value> = rows.into_iter().map(project_json).collect();
     Ok(Json(json!({"projects":projects})))
 }
 

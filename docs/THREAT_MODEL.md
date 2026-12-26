@@ -118,7 +118,24 @@ The opt-in public API uses its own loopback listener and local PostgreSQL connec
 
 With KEEPSAVE_RUST_AUTH_READS=1, the local Rust listener receives human Bearer tokens on the project and account-session lists. The supported installation uses Go's RS256-only verification policy. Rust needs the current public verification keys and specific metadata columns for users, sessions, projects and organization membership. Keep signing keys, vault keys, ciphertext, passwords and token values out of grants, responses and logs. Verify the signature and the exact live session record, including its stored token hash and expiry, before selecting a projection restricted to that subject. One repeatable-read snapshot binds authentication and the returned rows. A newly admitted request after a committed revocation or membership removal sees the new state. Already delivered data remains with its recipient.
 
-The public Vite bridge strips credentials. The separate session opt-in described below forwards only the session routes. Exercise project-list reads directly on the local Rust listener. External credential forwarding, production ingress, HS256 cutover and the additional concurrency barriers for project detail and secret reads have separate acceptance requirements.
+The public Vite bridge strips credentials. Separate session and project switches select specific authenticated routes below. Exercise project-list reads directly on the local Rust listener. External credential forwarding, production ingress, HS256 cutover and secret value reads have separate acceptance requirements.
+
+## Rust project detail and revision history (local opt-in)
+
+Project detail accepts a tracked human session. History accepts a session or a project API key. When the history request carries both, a nonempty key wins even when invalid. Reject an incorrect project, action or explicit environment. Hide a mismatched secret name or actual environment behind the same 404 as a missing live secret. A human with current project access can still see a deleted entry's revision metadata. Never read vault payloads, historical values, nonces or wrapping keys for either response. Secret names, project membership and revision actors are themselves sensitive. Keep metadata out of shared caches and diagnostic logs.
+
+The reader can check a presented API key digest and acquire row locks using two owner-installed functions. Restrict their schema and execution to the designated role. Both fix the search path and qualify table references. The reader has no direct grant on stored API-key hashes. Startup and readiness check for missing and excess privileges on application tables. A trusted administrator must still supervise function ownership, definitions and role changes. A compromised reader could enumerate permitted metadata and cause lock contention.
+
+After admission, take ordered subject, organization, project, membership and credential locks in a new READ COMMITTED transaction. Reject changes to project ownership or organization, inactive membership, a revoked session or a missing parent key. Recheck the exact session or the current key scope under lock. Use the actual journal environment and name regardless of any client hint. Stop on a lock failure. Bound waits, keep the transaction local and release it before sending metadata. A later revocation cannot retract data already delivered.
+
+The project Vite switch sends only the selected credential to the configured loopback port. Use a trusted development host, same-origin requests and synthetic accounts. Do not expose the proxy. The opt-in rejects bodies, encoded route spellings, unexpected hosts, redirects and duplicate selected credentials. Keep individual revision values, collection reads and restore operations on Go.
+
+| STRIDE threat | Local control and evidence |
+| --- | --- |
+| Spoofing and elevation of privilege | Verify the selected credential and recheck current authority after the wait in `backend-rust/src/project_metadata.rs:117` and `backend-rust/src/project_metadata/key.rs:105`. Robot changes membership, sessions and key grants while both readers are blocked. |
+| Tampering and repudiation | The reader lacks mutation grants. `backend-rust/sql/check-project-metadata.sql:1` checks effective privileges. Robot compares the audit head and event counts around reads. Reading metadata is not an audited mutation. |
+| Information disclosure | Limit key lookup to the presented digest in `backend-rust/sql/project-metadata-grants.sql:17` and revision output to the fields in `backend-rust/src/project_metadata.rs:191`. Verify the selected credential and trusted local origin at `frontend/vite.config.ts:77`. |
+| Denial of service | The per-peer limiter, bounded body inspection at `backend-rust/src/project_metadata/key.rs:146` and transaction timeouts at `backend-rust/src/project_metadata.rs:117` limit work. The exclusive project lock still serializes competing readers. |
 
 ## Rust session revocation and logout (local opt-in)
 

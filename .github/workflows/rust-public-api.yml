@@ -52,7 +52,7 @@ jobs:
           "$RUNNER_TEMP/robot-venv/bin/pip" install robotframework==7.4.2
           export KEEPSAVE_RUST_TEST_BINARY="$PWD/target/debug/keepsave-public-api"
           "$RUNNER_TEMP/robot-venv/bin/python" -m robot --outputdir "$RUNNER_TEMP/robot-report" tests/acceptance.robot
-      - name: Compare Go and Rust session reads and revocation on private loopback
+      - name: Compare Go and Rust session, project and history routes on private loopback
         run: |
           for zone in Asia/Bangkok UTC; do
             sudo unshare --net -- sh -ec '
@@ -61,7 +61,7 @@ jobs:
               KEEPSAVE_PARITY_TIMEZONE="$5" PG_BIN=/usr/lib/postgresql/16/bin KEEPSAVE_GO_TEST_BINARY="$4/keepsave-go" \
               KEEPSAVE_RUST_TEST_BINARY="$PWD/target/debug/keepsave-public-api" \
               "$4/robot-venv/bin/python" -m robot --outputdir "$4/auth-parity-report/$5" \
-                tests/auth_parity.robot tests/revocation_parity.robot
+                tests/auth_parity.robot tests/revocation_parity.robot tests/metadata_parity.robot
           ' sh "$(id -u)" "$(id -g)" "$HOME" "$RUNNER_TEMP" "$zone"
           done
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af
