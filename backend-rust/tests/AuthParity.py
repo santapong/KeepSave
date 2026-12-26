@@ -319,6 +319,56 @@ class AuthParity:
         assert any(row['id'] == session_id(token) and row['status'] == 'revoked' for row in sessions)
 
     @keyword
+    def revoke_only_the_selected_other_session(self):
+        # Keep these logins separate from the other tests' expected session counts.
+        person = 'owner-' + uuid.uuid4().hex
+        owner = self._go('POST', '/api/v1/auth/register', 201, payload=self._credentials(person))
+        other = self._go('POST', '/api/v1/auth/register', 201,
+                         payload=self._credentials('other-' + uuid.uuid4().hex))
+        caller = bearer(owner['token'])
+        foreign = bearer(other['token'])
+        target = self._login(person)
+        target_id = session_id(target)
+        foreign_id = session_id(other['token'])
+        owner_id = str(uuid.UUID(owner['user']['id']))
+        other_id = str(uuid.UUID(other['user']['id']))
+
+        def check_events(expected):
+            # Every change for these two isolated accounts must be attributable
+            # to the selected session, in both the audit log and the outbox.
+            result = self.fixture._sql(f"""
+                SELECT 'audit', user_id, details->>'session_id' FROM audit_log
+                WHERE action='auth.session_revoked' AND user_id IN ('{owner_id}', '{other_id}');
+                SELECT 'outbox', payload->>'actor_id', payload->'details'->>'session_id' FROM outbox_jobs
+                WHERE kind='identity.event' AND payload->>'action'='auth.session_revoked'
+                  AND payload->>'actor_id' IN ('{owner_id}', '{other_id}');
+            """)
+            assert result.stdout.splitlines() == [
+                f'{source}|{owner_id}|{target_id}' for source in ('audit', 'outbox')
+            ] * expected, 'unexpected session revocation audit or outbox event'
+
+        before = self._compare(SESSIONS, caller, 200)['sessions']
+        assert {(s['id'], s['current'], s['status']) for s in before} == {
+            (session_id(owner['token']), True, 'active'), (target_id, False, 'active')}
+        self._compare(SESSIONS, bearer(target), 200)
+        unrelated = self._compare(SESSIONS, foreign, 200)
+        self._go('DELETE', f'{SESSIONS}/{foreign_id}', 404, caller)
+        assert self._compare(SESSIONS, caller, 200)['sessions'] == before
+        assert self._compare(SESSIONS, foreign, 200) == unrelated
+        check_events(0)
+
+        after = [dict(row, status='revoked') if row['id'] == target_id else row for row in before]
+        for _ in range(2):
+            # The Go mutation is idempotent. Both read implementations must see
+            # the same committed state after the initial request and the retry.
+            self._go('DELETE', f'{SESSIONS}/{target_id}', 204, caller)
+            assert self._compare(SESSIONS, caller, 200)['sessions'] == after
+            assert self._compare(SESSIONS, foreign, 200) == unrelated
+            for path in READS:
+                self._compare(path, bearer(target), 401, INVALID)
+            check_events(1)
+
+    @keyword
     def expired_or_unbound_sessions_are_denied(self):
         for assignment in ("expires_at=now()-interval '2 seconds'",
                            "expires_at=expires_at+interval '1 second'",

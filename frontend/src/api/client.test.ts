@@ -232,3 +232,19 @@ it('refuses a successful response belonging to a previous account', async () => 
  finish({ status: 200, ok: true, json: body });
  await expect(oldRequest).rejects.toThrow('Your account changed'); expect(body).not.toHaveBeenCalled(); expect(getAuthToken()).toBe(fresh);
 });
+
+it('requires a committed 204 before confirming a session revoke or method removal', async () => {
+  const { revokeAccountSession } = await import('./client');
+  const { removeAccountMethod } = await import('./identityPlatform');
+  setToken(makeFakeJWT(3600));
+  for (const action of [() => revokeAccountSession('session'), () => removeAccountMethod('github')]) {
+    global.fetch = vi.fn()
+      .mockResolvedValueOnce(new Response('{"queued":true}', { status: 202 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await expect(action()).rejects.toThrow('could not be confirmed');
+    await expect(action()).resolves.toBeUndefined();
+    expect(global.fetch).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      method: 'DELETE', cache: 'no-store', redirect: 'error',
+    }));
+  }
+});

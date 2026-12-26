@@ -37,7 +37,10 @@ export async function getIdentityAvailability(): Promise<IdentityAvailability> {
 }
 export const getAccountMethods = () => request<{ methods: AccountMethod[] }>('/account/methods');
 export const getVerifiedContacts = () => request<{ contacts: VerifiedContact[] }>('/account/contacts');
-export const removeAccountMethod = (name: AccountMethod['name']) => request<void>(`/account/methods/${name}`, 'DELETE');
+export async function removeAccountMethod(name: AccountMethod['name']): Promise<void> {
+  const result = await request<unknown>(`/account/methods/${name}`, 'DELETE');
+  if (result !== undefined) throw new Error('Sign-in method removal could not be confirmed.');
+}
 export const requestContactProof = (contact: string) => request<{ request: ProofRequest }>('/account/contact-proofs', 'POST', { contact });
 export const getProofDelivery = (id: string) => request<{ delivery: ProofDelivery }>(`/account/proofs/${encodeURIComponent(id)}`);
 export const requestFreshProof = (id: string) => request<{ request: ProofRequest }>(`/account/proofs/${encodeURIComponent(id)}/resend`, 'POST');

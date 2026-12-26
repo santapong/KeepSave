@@ -20,6 +20,9 @@ Missing headers, bad bearers and API keys match Go decisions
 Logout takes effect after both servers have accepted the same token
     Logout Revokes An Already Used Session
 
+Revoking another session preserves the caller and other accounts and records one change
+    Revoke Only The Selected Other Session
+
 Expired or unbound tracked sessions are denied
     Expired Or Unbound Sessions Are Denied
 

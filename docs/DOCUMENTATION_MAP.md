@@ -7,7 +7,7 @@ Current entry points are in [the hub](README.md) and [status](STATUS.md).
 Historical bodies and dated execution evidence remain distinct from current
 source explanations. Retained client examples may still need repair/qualification.
 
-**202 documents.** Regenerate with `python3 scripts/check_docs.py --write-map`.
+**203 documents.** Regenerate with `python3 scripts/check_docs.py --write-map`.
 Validate with `python3 scripts/check_docs.py`. The checker reports unresolved
 historical/vendored links separately; it does not imply those old examples work.
 
@@ -204,6 +204,7 @@ historical/vendored links separately; it does not imply those old examples work.
 | [docs/validation/2026-10-02-harness-neutral-platform/OPERATIONS.md](validation/2026-10-02-harness-neutral-platform/OPERATIONS.md) | Dated executed evidence |
 | [docs/validation/2026-10-04-documentation/README.md](validation/2026-10-04-documentation/README.md) | Dated executed evidence |
 | [docs/validation/2026-10-25-documentation-ux/README.md](validation/2026-10-25-documentation-ux/README.md) | Dated executed evidence |
+| [docs/validation/2026-12-26-account-sessions/README.md](validation/2026-12-26-account-sessions/README.md) | Dated executed evidence |
 | [frontend/public/images/providers/README.md](../frontend/public/images/providers/README.md) | Source / client / fixture guide |
 | [frontend/src/embed/INTEGRATION.md](../frontend/src/embed/INTEGRATION.md) | Source / client / fixture guide |
 | [integrations/github-action/README.md](../integrations/github-action/README.md) | Source / client / fixture guide |

@@ -61,8 +61,16 @@ export function invalidateBrowserSession(): void {
 }
 
 export type AccountSession = Session;
-export const getAccountSessions = () => request<{ sessions: AccountSession[] }>('/account/sessions');
-export const revokeAccountSession = (id: string) => request<void>(`/account/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export const getAccountSessions = () => request<{ sessions: AccountSession[] }>('/account/sessions', {
+  cache: 'no-store', redirect: 'error',
+});
+export async function revokeAccountSession(id: string): Promise<void> {
+  // request() returns undefined only for the documented 204 acknowledgement.
+  const result = await request<unknown>(`/account/sessions/${encodeURIComponent(id)}`, {
+    method: 'DELETE', cache: 'no-store', redirect: 'error',
+  });
+  if (result !== undefined) throw new Error('Session revocation could not be confirmed.');
+}
 export async function logoutCurrentSession(): Promise<void> {
   const startedToken = getAuthToken();
   await request<void>('/auth/logout', { method: 'POST' });

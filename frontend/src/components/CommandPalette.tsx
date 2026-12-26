@@ -30,7 +30,7 @@ interface CommandAction {
 
 const ACTIONS: CommandAction[] = [
   { id: 'new-project', label: 'Create a new project', hint: 'a vault for your application', path: '/?new=project', icon: FolderClosed },
-  { id: 'account', label: 'Go to Account', hint: 'GitHub · Google · sign-in connections', path: '/account', icon: UserRound },
+  { id: 'account', label: 'Go to Account', hint: 'sessions · sign-in connections · GitHub · Google', path: '/account', icon: UserRound },
   { id: 'projects', label: 'Go to Projects', hint: 'project vaults · environments', path: '/', icon: FolderClosed },
   { id: 'organizations', label: 'Go to Organizations', hint: 'teams and members', path: '/organizations', icon: Building2 },
   { id: 'templates', label: 'Go to Templates', hint: 'reusable secret templates', path: '/templates', icon: Boxes },
