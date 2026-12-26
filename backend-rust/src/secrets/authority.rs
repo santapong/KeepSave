@@ -1,8 +1,8 @@
 //! Value admission includes leased agents. All three credential types first
 //! pass the reader's middleware checks, then rebind to current locked authority.
 use axum::http::HeaderMap;
-use chrono::{DateTime, Utc};
 use sqlx::PgPool;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::HIDDEN;
@@ -51,12 +51,13 @@ pub(super) enum Principal {
 // read authority again for each individual row of a collection.
 pub(super) struct Grant {
     pub scope: Option<ReadScope>,
-    deadline: Option<DateTime<Utc>>,
+    deadline: Option<OffsetDateTime>,
 }
 
 impl Grant {
     pub fn expired(&self) -> bool {
-        self.deadline.is_some_and(|until| until <= Utc::now())
+        self.deadline
+            .is_some_and(|until| until <= OffsetDateTime::now_utc())
     }
 }
 
@@ -241,7 +242,7 @@ impl Principal {
                 })
             }
             Self::Agent(agent, _) => {
-                type LeaseGrant = (String, Vec<String>, Vec<String>, bool, DateTime<Utc>);
+                type LeaseGrant = (String, Vec<String>, Vec<String>, bool, OffsetDateTime);
                 let (environment, keys, scopes, valid, until) = sqlx::query_as::<_, LeaseGrant>(
                     "SELECT environment,keys,scopes,valid,valid_until
                      FROM keepsave_secret.lock_agent($1,$2,$3,$4,$5)",
@@ -255,7 +256,7 @@ impl Principal {
                 .await
                 .map_err(|_| denied)?
                 .ok_or(missing)?;
-                if agent.expires <= Utc::now().timestamp() {
+                if agent.expires <= OffsetDateTime::now_utc().unix_timestamp() {
                     return Err(denied);
                 }
                 if !valid || !lease_keys_allowed(&scopes, &keys) {
@@ -265,7 +266,8 @@ impl Principal {
                         ApiError::Internal
                     });
                 }
-                let expiry = DateTime::from_timestamp(agent.expires, 0).ok_or(denied)?;
+                let expiry =
+                    OffsetDateTime::from_unix_timestamp(agent.expires).map_err(|_| denied)?;
                 Ok(Grant {
                     scope: Some(lease_scope(project.id, Some(environment), &keys)),
                     deadline: Some(until.min(expiry)),

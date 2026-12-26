@@ -25,7 +25,7 @@ const CHAPTERS = [
 
 function EnvironmentPicker({ value, onChange, label }: { value: Environment; onChange: (value: Environment) => void; label: string }) {
   return <div className="ks-env-picker" role="group" aria-label={label}>
-    {ENVIRONMENTS.map(env => <button type="button" key={env.id} aria-pressed={value === env.id} onClick={() => onChange(env.id)}>
+    {ENVIRONMENTS.map(env => <button type="button" key={env.id} aria-label={`${env.name} ${env.purpose}`} aria-pressed={value === env.id} onClick={() => onChange(env.id)}>
       <span className={`ks-env-dot ks-env-${env.id}`} /><span>{env.name}<small>{env.purpose}</small></span>
       {value === env.id && <Check size={15} aria-hidden="true" />}
     </button>)}

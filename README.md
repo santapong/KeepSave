@@ -4,7 +4,7 @@
 
 [![Release](https://img.shields.io/github/v/release/santapong/KeepSave?style=flat-square&color=f4bf76&labelColor=08090d)](https://github.com/santapong/KeepSave/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/santapong/KeepSave/ci.yml?branch=develop&style=flat-square&label=CI&color=4fe3b8&labelColor=0b0a12)](https://github.com/santapong/KeepSave/actions)
-[![Go](https://img.shields.io/badge/Go-1.27.1-00ADD8?style=flat-square&labelColor=0b0a12)](https://go.dev)
+[![Go](https://img.shields.io/badge/Go-1.27.5-00ADD8?style=flat-square&labelColor=0b0a12)](https://go.dev)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&labelColor=0b0a12)](https://react.dev)
 [![License](https://img.shields.io/badge/license-MIT-b77840?style=flat-square&labelColor=0b0a12)](#license)
 
@@ -185,7 +185,7 @@ and historical evidence.
 ## Local development
 
 **Prerequisites:** Docker and Docker Compose. CI and container builds pin Go
-**1.27.1** and Node.js **24.21.0**. The Go module minimum is now 1.26.0.
+**1.27.5** and Node.js **24.21.0**. The Go module minimum is now 1.26.0.
 
 ```bash
 git clone https://github.com/santapong/KeepSave.git

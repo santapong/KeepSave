@@ -276,7 +276,7 @@ On a noexec checkout, export CARGO_TARGET_DIR pointing to a writable directory o
 
 ## Check encryption compatibility before value reads
 
-Run these checks from `backend-rust` in a disposable build environment with Go 1.27.3 and Rust 1.99.1. Use a writable, executable location for the test peer. The helper links the local [Go crypto package](../backend/internal/crypto/crypto.go) through a test-only module. Synthetic keys and payloads travel over pipes. There is no need to point the tests at an existing installation.
+Run these checks from `backend-rust` in a disposable build environment with Go 1.27.5 and Rust 1.99.1. Use a writable, executable location for the test peer. The helper links the local [Go crypto package](../backend/internal/crypto/crypto.go) through a test-only module. Synthetic keys and payloads travel over pipes. There is no need to point the tests at an existing installation.
 
 ```sh
 (

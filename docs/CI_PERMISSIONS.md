@@ -22,9 +22,10 @@ publishing and the disabled signing scaffold have explicit extra permissions.
 | gosec and CodeQL | `contents: read`, `security-events: write` | SARIF/security publishing; gosec uses `-no-fail` and is not a clean-finding gate |
 | Docker build/Trivy/SBOM | `contents: read`, `security-events: write` | Local images, HIGH/CRITICAL Trivy gate with `ignore-unfixed: true`, security results and SBOM artifacts |
 | Cosign scaffold | `contents: read`, `packages: write`, `id-token: write` | **Disabled with `if: false`**; no signed/pushed-image/provenance claim |
+| Rust API compatibility | `contents: read` | Live HTTP comparisons on isolated Go and Rust fixtures using the optimized Rust binary |
 | Robot API acceptance | `contents: read` | **Dry-run parsing**, not live HTTP/browser acceptance |
 
-Actions are pinned to full commit SHAs. The initial runtime pins are Go **1.27.1**
+Actions are pinned to full commit SHAs. The default CI runtime pins are Go **1.27.5**
 and Node **24.21.0**, with Trivy **0.74.0** and govulncheck **1.8.0**. Record actual
 built image digests and scan database dates in the acceptance receipt; a pinned
 installer does not prove a fresh vulnerability database or a clean image.

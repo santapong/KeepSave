@@ -15,6 +15,10 @@ Rust serves selected operations on loopback. PostgreSQL, tracked RS256 sessions 
 
 Go still owns login, schema migrations, credential issuance, deletion, restore, rotation and promotion. The dedicated write login can use the active wrapped key, advance the audit head and request a constrained encrypted change. Treat it and the application host as trusted. Duplicate live names retain Go's current HTTP 500 behavior. A failed connection does not prove that a transaction rolled back.
 
+## Dependency refresh
+
+The write port was first compared against the unmodified Go integration tree. A separate release-preparation change updates the Go toolchain to 1.27.5, refreshes the affected Go modules and frontend lockfile, and updates the development test environment. The Rust package uses the patched JSON parser, PostgreSQL-specific SQLx type features and the `time` library for expiry checks. The Go application handlers and database migrations remain unchanged. The release build must pass the same checks after this refresh. Dependency reports are specific to the scanner, platform, database date and artifact.
+
 ## Evidence to review
 
 The [write comparison suite](../../backend-rust/tests/secret_write_parity.robot) tests independently generated IDs, per-server timestamps and ciphertext against each server's committed state. It verifies the exact ciphertext/nonce pair across each server's live row and revision, distinct nonces under a shared project key, independently recomputed audit hashes, job content, cross-decryption, concurrent updates and failure recovery. It uses isolated Go-migrated PostgreSQL databases and synthetic values. [Reproduction instructions](../../backend-rust/README.md#compare-authenticated-reads-and-writes-with-go) include the Go crypto fixture.

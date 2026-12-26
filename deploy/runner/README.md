@@ -101,7 +101,7 @@ teardown cannot recall data returned before revocation.
 
 ## Operator installation reference
 
-Build the two Go binaries from reviewed source using the exact Go1.27.1
+Build the two Go binaries from reviewed source using the exact Go 1.27.5
 toolchain. The optional `connector.Dockerfile` has digest-pinned build input and
 a scratch runtime, and is built with `backend` as its build context. Only an
 operator's separately reviewed build workflow may build/publish/install it.

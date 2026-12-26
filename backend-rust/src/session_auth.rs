@@ -4,18 +4,18 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use chrono::{DateTime, Utc};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub(crate) struct Human {
     pub(crate) user_id: Uuid,
     pub(crate) session_id: Uuid,
-    pub(crate) expiry: DateTime<Utc>,
+    pub(crate) expiry: OffsetDateTime,
     pub(crate) token_hash: String,
     pub(crate) kid: String,
     pub(crate) public_key: Vec<u8>,
@@ -174,7 +174,7 @@ pub(crate) async fn identity(
     let claims = decode::<Claims>(raw_token, &DecodingKey::from_rsa_der(&public_key), &policy)
         .map_err(|_| ApiError::Invalid)?
         .claims;
-    let now = Utc::now().timestamp();
+    let now = OffsetDateTime::now_utc().unix_timestamp();
     // Go rejects expiration at the current second, including for agent credentials.
     if claims.exp <= now || claims.nbf.is_some_and(|nbf| nbf > now) {
         return Err(ApiError::Invalid);
@@ -212,7 +212,7 @@ pub(crate) async fn identity(
     if session_id.is_nil() {
         return Err(ApiError::Invalid);
     }
-    let expiry = DateTime::<Utc>::from_timestamp(claims.exp, 0).ok_or(ApiError::Invalid)?;
+    let expiry = OffsetDateTime::from_unix_timestamp(claims.exp).map_err(|_| ApiError::Invalid)?;
     let token_hash = format!("{:x}", Sha256::digest(raw_token.as_bytes()));
     let active = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (
