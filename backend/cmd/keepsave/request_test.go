@@ -142,12 +142,17 @@ func TestInvalidEndpointsFailBeforeTransport(t *testing.T) {
 		t.Fatal("unexpected outbound request")
 		return nil, nil
 	})}
-	c := &CLI{apiURL: "https://vault.example.invalid", client: client, apiKey: "fixture"}
+	// Provide both credential types. A missing human session must not make a
+	// broken endpoint check look like a correctly rejected request.
+	c := &CLI{apiURL: "https://vault.example.invalid", client: client, apiKey: "fixture", token: "fixture"}
 	for _, ep := range []endpoint{
 		{}, {op: opRead, project: "", environment: "alpha"}, {op: opRead, project: "p/2", environment: "alpha"},
 		{op: opImport, project: "."}, {op: opPromote, project: ".."}, {op: opRead, project: "p%2f2", environment: "prod"},
 		{op: opExport, project: "p", environment: "alpha&extra=1"}, {op: opRead, project: "p", environment: "unknown"},
 	} {
+		if _, _, err := ep.resolve(c.apiURL); err == nil {
+			t.Fatal("invalid route resolved")
+		}
 		if _, err := c.doRequest(ep, nil); err == nil {
 			t.Fatal("invalid route accepted")
 		}
@@ -156,6 +161,9 @@ func TestInvalidEndpointsFailBeforeTransport(t *testing.T) {
 		"https://host.invalid?query", "https://host.invalid#fragment", "https://host.invalid/../base", "https://host.invalid//other",
 		"https://host.invalid/%2fbase", "http://untrusted.invalid"} {
 		c.apiURL = base
+		if _, err := directBase(base); err == nil {
+			t.Fatal("invalid base resolved")
+		}
 		if _, err := c.doRequest(endpoint{op: opProjects}, nil); err == nil {
 			t.Fatal("invalid base accepted")
 		}
