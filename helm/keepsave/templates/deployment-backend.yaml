@@ -1,6 +1,16 @@
 {{- /* Secret holding DB/JWT/KMS creds: an externally-managed one if provided,
        else the chart-rendered {{ .Release.Name }}-secrets (see secrets.yaml). */ -}}
 {{- $secretName := .Values.secrets.existingSecret | default (printf "%s-secrets" .Release.Name) -}}
+{{- if and .Values.backend.tls.redirect (not .Values.backend.tls.enabled) }}
+{{- fail "backend.tls.redirect requires backend.tls.enabled" }}
+{{- end }}
+{{- if .Values.backend.tls.enabled }}
+{{- range $file := list .Values.backend.tls.certFile .Values.backend.tls.keyFile }}
+{{- if not (regexMatch "^[A-Za-z0-9_-][A-Za-z0-9_.-]*$" ($file | default "")) }}
+{{- fail "backend.tls.certFile and keyFile must both be simple filenames" }}
+{{- end }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -102,6 +112,10 @@ spec:
               value: "/etc/keepsave/tls/{{ .Values.backend.tls.keyFile }}"
             - name: TLS_REDIRECT
               value: "{{ .Values.backend.tls.redirect }}"
+            {{- if .Values.backend.tls.redirect }}
+            - name: KEEPSAVE_APPLICATION_ORIGIN
+              value: {{ required "backend.tls.applicationOrigin is required for native redirects" .Values.backend.tls.applicationOrigin | quote }}
+            {{- end }}
             - name: TLS_CIPHER_SUITES
               value: "{{ .Values.backend.tls.cipherSuites }}"
             {{- end }}

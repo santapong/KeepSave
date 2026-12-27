@@ -281,14 +281,14 @@ jobs:
           python3 -B ../scripts/test_check_gosec.py
           go install github.com/securego/gosec/v2/cmd/gosec@v2.31.0
           # Preserve advisory findings, but never accept a partial scan.
-          "$(go env GOPATH)/bin/gosec" -no-fail -fmt=sarif -out=../gosec.sarif \
+          "$(go env GOPATH)/bin/gosec" -no-fail -fmt=sarif -out="$RUNNER_TEMP/gosec.sarif" \
             -stdout -verbose=json ./... > "$RUNNER_TEMP/gosec.json" 2> "$RUNNER_TEMP/gosec.log"
-          python3 ../scripts/check_gosec.py "$RUNNER_TEMP/gosec.json" "$RUNNER_TEMP/gosec.log" ../gosec.sarif
+          python3 ../scripts/check_gosec.py "$RUNNER_TEMP/gosec.json" "$RUNNER_TEMP/gosec.log" "$RUNNER_TEMP/gosec.sarif"
+      # Only the successfully validated and normalized report may be published.
       - name: Upload gosec SARIF
-        if: always()
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          sarif_file: gosec.sarif
+          sarif_file: ${{ runner.temp }}/gosec.sarif
           category: gosec
 
   codeql:
@@ -343,13 +343,18 @@ jobs:
         run: |
           test "$(docker image inspect --format '{{.Config.User}}' keepsave-backend:${{ github.sha }})" = '65532:65532'
           test "$(docker image inspect --format '{{.Config.User}}' keepsave-frontend:${{ github.sha }})" = '101'
-          docker run --rm --network none --add-host api:127.0.0.1 --read-only \
-            --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:size=16m \
-            --cpus 1 --memory 128m --pids-limit 32 --entrypoint nginx \
-            keepsave-frontend:${{ github.sha }} -t
+          # Offline template and NGINX tests with a digest-verified Helm CLI.
+          tools=$(mktemp -d "$RUNNER_TEMP/keepsave-helm.XXXXXXXX")
+          curl --fail --silent --show-error --proto '=https' --max-time 90 --retry 2 \
+            https://get.helm.sh/helm-v3.22.2-linux-amd64.tar.gz -o "$tools/helm.tar.gz"
+          echo "ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd  $tools/helm.tar.gz" | sha256sum -c -
+          tar -xzf "$tools/helm.tar.gz" -C "$tools" linux-amd64/helm
+          PATH="$tools/linux-amd64:$PATH" bash scripts/test-helm-routing.sh keepsave-frontend:${{ github.sha }}
 
-      # Pin the installer and its source; verify published archive checksums
-      # on every run instead of restoring an unchecked binary cache.
+      - name: Allocate fresh image reports
+        id: reports
+        run: echo "dir=$(mktemp -d "$RUNNER_TEMP/keepsave-trivy.XXXXXXXX")" >> "$GITHUB_OUTPUT"
+      # Verify archive checksums on every run instead of restoring an unchecked binary cache.
       - name: Install pinned Trivy
         id: install-trivy
         uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
@@ -365,7 +370,7 @@ jobs:
           version: v0.74.0
           skip-setup-trivy: 'true'
           format: sarif
-          output: trivy-backend.sarif
+          output: ${{ steps.reports.outputs.dir }}/trivy-backend.sarif
           severity: HIGH,CRITICAL
           exit-code: '1'
           ignore-unfixed: true
@@ -378,26 +383,37 @@ jobs:
           version: v0.74.0
           skip-setup-trivy: 'true'
           format: sarif
-          output: trivy-frontend.sarif
+          output: ${{ steps.reports.outputs.dir }}/trivy-frontend.sarif
           severity: HIGH,CRITICAL
           exit-code: '1'
           ignore-unfixed: true
-      - name: Check both reports and summarize advisory IDs
+      # A legitimate finding can fail a scan. Check each report independently
+      # so valid results are still published when its peer is missing or broken.
+      - name: Check backend report and summarize advisory IDs
+        id: report-backend
         if: ${{ !cancelled() && steps.install-trivy.outcome == 'success' }}
         run: |
           python3 -B scripts/test_check_image_reports.py
-          python3 scripts/check_image_reports.py
+          image_id="$(docker image inspect --format '{{.Id}}' keepsave-backend:${{ github.sha }})"
+          python3 scripts/check_image_reports.py --directory "${{ steps.reports.outputs.dir }}" --image backend --image-id "$image_id"
+      - name: Check frontend report and summarize advisory IDs
+        id: report-frontend
+        if: ${{ !cancelled() && steps.install-trivy.outcome == 'success' }}
+        run: |
+          python3 -B scripts/test_check_image_reports.py
+          image_id="$(docker image inspect --format '{{.Id}}' keepsave-frontend:${{ github.sha }})"
+          python3 scripts/check_image_reports.py --directory "${{ steps.reports.outputs.dir }}" --image frontend --image-id "$image_id"
       - name: Upload backend Trivy SARIF
-        if: ${{ !cancelled() && hashFiles('trivy-backend.sarif') != '' }}
+        if: ${{ !cancelled() && steps.report-backend.outcome == 'success' }}
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          sarif_file: trivy-backend.sarif
+          sarif_file: ${{ steps.reports.outputs.dir }}/trivy-backend.sarif
           category: trivy-backend
       - name: Upload frontend Trivy SARIF
-        if: ${{ !cancelled() && hashFiles('trivy-frontend.sarif') != '' }}
+        if: ${{ !cancelled() && steps.report-frontend.outcome == 'success' }}
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          sarif_file: trivy-frontend.sarif
+          sarif_file: ${{ steps.reports.outputs.dir }}/trivy-frontend.sarif
           category: trivy-frontend
 
       # --- SBOM generation (INF-2): Syft SPDX, uploaded as build artifacts ---

@@ -6,13 +6,14 @@ from check_gosec import check, map_locations
 
 class GosecReportTests(unittest.TestCase):
     def setUp(self):
-        self.data = {"Golang errors": {}, "Stats": {"files": 2, "lines": 10}, "Issues": None}
+        self.data = {"Golang errors": {}, "Stats": {"files": 2, "lines": 10, "found": 0}, "Issues": None}
         self.run = {"tool": {"driver": {"name": "gosec"}}, "results": []}
         self.sarif = {"runs": [self.run]}
 
     def test_complete_and_advisory(self):
         self.assertEqual(check(self.data, "", self.sarif), (2, 0))
         self.data["Issues"] = [{}]
+        self.data["Stats"]["found"] = 1
         self.run["results"] = [{}]
         self.assertEqual(check(self.data, "", self.sarif), (2, 1))
 
@@ -31,6 +32,10 @@ class GosecReportTests(unittest.TestCase):
                         "Error building the SSA representation of the package fixture"):
             with self.subTest(message=message), self.assertRaises(ValueError):
                 check(self.data, message, self.sarif)
+        for found in (False, -1, "0", 1):
+            stats = {**self.data["Stats"], "found": found}
+            with self.subTest(found=found), self.assertRaises(ValueError):
+                check({**self.data, "Stats": stats}, "", self.sarif)
         for change in ({"Stats": {"files": True, "lines": 1}}, {"Issues": {}},
                        {"Golang errors": {"fixture": ["failed"]}},
                        {"Stats": {"files": 0, "lines": 0}}, {"Issues": [{}]}):

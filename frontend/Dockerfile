@@ -22,6 +22,7 @@ USER 0
 RUN apk add --no-cache busybox=1.37.0-r35 busybox-binsh=1.37.0-r35 ssl_client=1.37.0-r35 zlib=1.4-r0
 USER 101
 COPY --from=build /app/dist /usr/share/nginx/html
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY --chmod=0644 nginx.conf /etc/nginx/conf.d/default.conf
+COPY --chmod=0644 nginx-backend.conf /etc/nginx/keepsave/backend.conf
 EXPOSE 3000
 CMD ["nginx", "-g", "daemon off;"]

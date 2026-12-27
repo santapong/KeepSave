@@ -25,8 +25,9 @@ def check(report, log, sarif):
     if not all(isinstance(run["results"], list) for run in runs):
         raise ValueError("invalid SARIF result list")
     results = sum(len(run["results"]) for run in runs)
-    if results != len(issues):
-        raise ValueError("gosec JSON and SARIF counts disagree")
+    found = report["Stats"]["found"]
+    if type(found) is not int or found < 0 or found != len(issues) or results != found:
+        raise ValueError("gosec statistics and JSON or SARIF counts disagree")
     return files, results
 
 

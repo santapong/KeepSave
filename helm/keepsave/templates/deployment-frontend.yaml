@@ -12,6 +12,8 @@ spec:
       app: {{ .Release.Name }}-frontend
   template:
     metadata:
+      annotations:
+        checksum/upstream: {{ include (print $.Template.BasePath "/frontend-upstream.yaml") . | sha256sum }}
       labels:
         app: {{ .Release.Name }}-frontend
     spec:
@@ -34,6 +36,14 @@ spec:
           # nginx-unprivileged needs these writable while the root FS stays
           # read-only (readOnlyRootFilesystem: true).
           volumeMounts:
+            - name: upstream
+              mountPath: /etc/nginx/keepsave
+              readOnly: true
+            {{- if .Values.backend.tls.enabled }}
+            - name: upstream-trust
+              mountPath: /etc/nginx/keepsave-trust
+              readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
             - name: nginx-cache
@@ -55,6 +65,17 @@ spec:
           resources:
             {{- toYaml .Values.frontend.resources | nindent 12 }}
       volumes:
+        - name: upstream
+          configMap:
+            name: {{ .Release.Name }}-frontend-upstream
+        {{- if .Values.backend.tls.enabled }}
+        - name: upstream-trust
+          configMap:
+            name: {{ required "backend.tls.trustedCAConfigMap must supply the upstream CA" .Values.backend.tls.trustedCAConfigMap | quote }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
         - name: tmp
           emptyDir: {}
         - name: nginx-cache

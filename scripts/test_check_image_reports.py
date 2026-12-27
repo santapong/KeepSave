@@ -7,11 +7,22 @@ from check_image_reports import summary
 
 
 class ImageReportTests(unittest.TestCase):
-    def summarize(self, runs):
+    def summarize(self, runs, image_id=None):
         with tempfile.TemporaryDirectory() as directory:
             file = Path(directory, "image.sarif")
             file.write_text(json.dumps({"runs": runs}))
-            return summary(file)
+            return summary(file, image_id)
+
+    def test_report_is_for_the_exact_built_image(self):
+        image_id = "sha256:" + "a" * 64
+        run = {"tool": {"driver": {"name": "Trivy"}}, "results": [], "properties": {"imageID": image_id}}
+        self.assertEqual(self.summarize([run], image_id), (0, []))
+        for other in ("", "sha256:" + "b" * 64):
+            with self.assertRaises(ValueError):
+                self.summarize([run], other)
+        del run["properties"]
+        with self.assertRaises(KeyError):
+            self.summarize([run], image_id)
 
     def test_clean_and_sensitive_reports(self):
         run = {"tool": {"driver": {"name": "Trivy"}}, "results": []}
