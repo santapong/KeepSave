@@ -4,13 +4,18 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"strings"
 	"text/tabwriter"
+	"time"
+
+	"golang.org/x/term"
 )
 
 const (
@@ -35,7 +40,7 @@ func main() {
 		apiKey:    os.Getenv(envAPIKey),
 		token:     os.Getenv(envToken),
 		projectID: os.Getenv(envProject),
-		client:    &http.Client{},
+		client:    &http.Client{Timeout: 60 * time.Second},
 	}
 
 	if len(os.Args) < 2 {
@@ -89,7 +94,7 @@ Usage:
   keepsave <command> [options]
 
 Commands:
-  login                     Authenticate with the API server
+  login --print-token       Return a session token to nonterminal stdout
   pull                      Pull secrets from a project environment
   run                       Run a command with secrets injected as env vars
   push                      Push secrets from a .env file to a project environment
@@ -101,13 +106,15 @@ Commands:
   help                      Show this help message
 
 Environment Variables:
-  KEEPSAVE_API_URL          API server URL (default: http://localhost:8080)
+  KEEPSAVE_API_URL          Direct API URL (default: http://localhost:8080)
+                            Use HTTPS for remote servers. Redirects are refused.
   KEEPSAVE_API_KEY          API key for authentication
   KEEPSAVE_TOKEN            JWT token for authentication
   KEEPSAVE_PROJECT_ID       Default project ID
 
 Examples:
-  keepsave login
+  KEEPSAVE_TOKEN="$(keepsave login --print-token)"
+  export KEEPSAVE_TOKEN
   keepsave pull --project <id> --env alpha
   keepsave run --project <id> --env alpha -- npm start
   keepsave push --project <id> --env alpha --file .env
@@ -116,33 +123,49 @@ Examples:
   keepsave import --project <id> --env alpha --file .env`)
 }
 
-// cmdLogin authenticates with the API and prints the token
+// Login is an explicit plaintext boundary. Keep the password off the
+// terminal, prompts off stdout, and the token out of terminal scrollback.
 func (c *CLI) cmdLogin(args []string) error {
-	reader := bufio.NewReader(os.Stdin)
+	if len(args) != 1 || args[0] != "--print-token" || term.IsTerminal(int(os.Stdout.Fd())) {
+		return errors.New("capture the result privately with KEEPSAVE_TOKEN=\"$(keepsave login --print-token)\"")
+	}
+	in := bufio.NewScanner(os.Stdin)
+	interactive := term.IsTerminal(int(os.Stdin.Fd()))
+	if interactive {
+		fmt.Fprint(os.Stderr, "Email: ")
+	}
+	if !in.Scan() || strings.TrimSpace(in.Text()) == "" {
+		return errors.New("email required")
+	}
+	email := strings.TrimSpace(in.Text())
+	var password []byte
+	if interactive {
+		fmt.Fprint(os.Stderr, "Password: ")
+		var err error
+		password, err = term.ReadPassword(int(os.Stdin.Fd()))
+		fmt.Fprintln(os.Stderr)
+		if err != nil {
+			return errors.New("could not read password privately")
+		}
+	} else if in.Scan() {
+		password = in.Bytes()
+	}
+	if len(password) == 0 {
+		return errors.New("password required")
+	}
+	defer clear(password)
 
-	fmt.Print("Email: ")
-	email, _ := reader.ReadString('\n')
-	email = strings.TrimSpace(email)
-
-	fmt.Print("Password: ")
-	password, _ := reader.ReadString('\n')
-	password = strings.TrimSpace(password)
-
-	body := map[string]string{"email": email, "password": password}
+	body := map[string]string{"email": email, "password": string(password)}
 	resp, err := c.doRequest("POST", "/api/v1/auth/login", body)
 	if err != nil {
 		return fmt.Errorf("login failed: %w", err)
 	}
-
 	token, ok := resp["token"].(string)
-	if !ok {
-		return fmt.Errorf("no token in response")
+	if !ok || token == "" || strings.ContainsAny(token, " \t\r\n") {
+		return errors.New("invalid login response")
 	}
-
-	fmt.Println("\nLogin successful!")
-	fmt.Printf("Token: %s\n", token)
-	fmt.Printf("\nExport it:\n  export %s=%s\n", envToken, token)
-	return nil
+	_, err = fmt.Fprintln(os.Stdout, token)
+	return err
 }
 
 // cmdPull retrieves secrets from a project environment
@@ -269,7 +292,15 @@ func (c *CLI) cmdRun(args []string) error {
 // secretsToEnv overlays the project's secrets (as KEY=VALUE) on top of base,
 // so a fetched secret shadows an inherited variable of the same name.
 func secretsToEnv(base []string, secrets []interface{}) []string {
-	env := append([]string(nil), base...)
+	// Keep the CLI's own authority out of the child environment. A project
+	// may deliberately supply its own scoped entry with the same name.
+	env := make([]string, 0, len(base)+len(secrets))
+	for _, entry := range base {
+		name, _, _ := strings.Cut(entry, "=")
+		if !strings.EqualFold(name, envToken) && !strings.EqualFold(name, envAPIKey) {
+			env = append(env, entry)
+		}
+	}
 	for _, s := range secrets {
 		m, ok := s.(map[string]interface{})
 		if !ok {
@@ -477,6 +508,20 @@ func (c *CLI) cmdImport(args []string) error {
 	return c.cmdPush(args)
 }
 
+// Never replay an import or forward credentials to another endpoint. Use a
+// per-call client so injected transports and timeout settings remain intact.
+func (c *CLI) sendDirect(req *http.Request) (*http.Response, error) {
+	host := req.URL.Hostname()
+	ip, _ := netip.ParseAddr(host)
+	loopback := strings.EqualFold(host, "localhost") || ip.IsLoopback()
+	if host == "" || req.URL.User != nil || (req.URL.Scheme != "https" && !(req.URL.Scheme == "http" && loopback)) {
+		return nil, errors.New("use a direct HTTPS application URL or HTTP on loopback")
+	}
+	client := *c.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return client.Do(req)
+}
+
 func (c *CLI) doRequest(method, path string, body interface{}) (map[string]interface{}, error) {
 	var bodyReader io.Reader
 	if body != nil {
@@ -487,31 +532,33 @@ func (c *CLI) doRequest(method, path string, body interface{}) (map[string]inter
 		bodyReader = bytes.NewReader(jsonBody)
 	}
 
-	req, err := http.NewRequest(method, c.apiURL+path, bodyReader)
+	req, err := http.NewRequest(method, strings.TrimRight(c.apiURL, "/")+path, bodyReader)
 	if err != nil {
-		return nil, fmt.Errorf("creating request: %w", err)
+		return nil, errors.New("invalid API request")
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	if c.apiKey != "" {
-		req.Header.Set("X-API-Key", c.apiKey)
-	} else if c.token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.token)
+	if path != "/api/v1/auth/login" {
+		if c.apiKey != "" {
+			req.Header.Set("X-API-Key", c.apiKey)
+		} else if c.token != "" {
+			req.Header.Set("Authorization", "Bearer "+c.token)
+		}
 	}
 
-	resp, err := c.client.Do(req)
+	resp, err := c.sendDirect(req)
 	if err != nil {
-		return nil, fmt.Errorf("sending request: %w", err)
+		return nil, errors.New("could not reach the configured API directly")
 	}
 	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("reading response: %w", err)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("API error (HTTP %d)", resp.StatusCode)
 	}
 
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("API error (%d): %s", resp.StatusCode, string(respBody))
+	const maxResponse = 64 << 20
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	if err != nil || len(respBody) > maxResponse {
+		return nil, errors.New("could not read API response within the 64 MiB limit")
 	}
 
 	if resp.StatusCode == 204 || len(respBody) == 0 {
@@ -520,7 +567,7 @@ func (c *CLI) doRequest(method, path string, body interface{}) (map[string]inter
 
 	var result map[string]interface{}
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		return nil, fmt.Errorf("parsing response: %w", err)
+		return nil, errors.New("invalid API response")
 	}
 
 	return result, nil

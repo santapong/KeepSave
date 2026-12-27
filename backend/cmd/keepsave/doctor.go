@@ -26,7 +26,7 @@ func (c *CLI) cmdDoctor(args []string) error {
 		return fmt.Errorf("invalid application URL")
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	res, err := c.client.Do(req)
+	res, err := c.sendDirect(req)
 	if err != nil {
 		return fmt.Errorf("readiness endpoint unavailable")
 	}
