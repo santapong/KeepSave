@@ -406,18 +406,37 @@ jobs:
           python3 -B scripts/test_check_image_reports.py
           image_id="$(docker image inspect --format '{{.Id}}' keepsave-frontend:${{ github.sha }})"
           python3 scripts/check_image_reports.py --directory "${{ steps.reports.outputs.dir }}" --image frontend --image-id "$image_id"
-      - name: Upload backend Trivy SARIF
-        if: ${{ !cancelled() && steps.report-backend.outcome == 'success' }}
+      - name: Preserve the develop Trivy comparison
+        id: combined
+        if: ${{ !cancelled() && steps.report-backend.outcome == 'success' && steps.report-frontend.outcome == 'success' }}
+        run: python3 scripts/check_image_reports.py --directory "${{ steps.reports.outputs.dir }}" --combine
+      - name: Upload both validated images in the original Trivy category
+        id: publish-combined
+        if: ${{ !cancelled() && steps.combined.outcome == 'success' }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ steps.reports.outputs.dir }}/trivy.sarif
+          category: trivy
+      # Never overwrite the base comparison with an incomplete result.
+      - name: Upload backend Trivy SARIF independently on partial failure
+        if: ${{ !cancelled() && steps.report-backend.outcome == 'success' && steps.publish-combined.outcome != 'success' }}
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: ${{ steps.reports.outputs.dir }}/trivy-backend.sarif
           category: trivy-backend
-      - name: Upload frontend Trivy SARIF
-        if: ${{ !cancelled() && steps.report-frontend.outcome == 'success' }}
+      - name: Upload frontend Trivy SARIF independently on partial failure
+        if: ${{ !cancelled() && steps.report-frontend.outcome == 'success' && steps.publish-combined.outcome != 'success' }}
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: ${{ steps.reports.outputs.dir }}/trivy-frontend.sarif
           category: trivy-frontend
+
+      # The optional Rust service is not present in either Docker image.
+      - name: Check the Rust dependency lockfile
+        if: ${{ !cancelled() && steps.install-trivy.outcome == 'success' }}
+        run: |
+          export TRIVY_CACHE_DIR="$GITHUB_WORKSPACE/.cache/trivy"
+          bash scripts/check-rust-dependencies.sh
 
       # --- SBOM generation (INF-2): Syft SPDX, uploaded as build artifacts ---
       - name: SBOM (backend)

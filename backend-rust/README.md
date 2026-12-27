@@ -14,6 +14,10 @@ The local Axum process serves public routes plus opt-in authenticated reads, ses
 | GET /api/v1/projects | Go-issued human Bearer session. Lists active projects owned by the current user, newest first. An organization-assigned project also requires current membership. A member who does not own the project will not see it in this owner list. |
 | GET /api/v1/account/sessions | Lists up to 100 sessions belonging to the caller, newest first, with the current session marked and active/expired/revoked status. |
 
+## Building the session verifier
+
+Use the checked-in Cargo.lock and the tested Linux toolchain from the Rust workflow. The patched `jsonwebtoken` 10.4 line uses its local `aws_lc_rs` provider with PEM loading disabled. Keep a C compiler, CMake, make and Perl available on the build host. The verifier consumes the same DER public keys issued by Go. No AWS service, credentials or remote key lookup is involved. Vault encryption still uses `ring`. Run `bash scripts/check-rust-dependencies.sh` from the repository root with Trivy 0.74.0 and Python 3.11 or later before building a candidate. The new native dependency may raise the required glibc version on recent build hosts. For the Linux review archive, build with compatible target headers and check both ELF symbol versions and loader dependencies before claiming the existing glibc 2.34 baseline.
+
 ## Authenticated reads on the local installation
 
 The opt-in supports a Go installation configured with `JWT_ALG_VERIFY=RS256`. For a mixed HS256/RS256 cutover installation, keep authenticated traffic on Go. Authenticated routing is disabled by default. To enable it locally, start the Rust binary with `KEEPSAVE_RUST_AUTH_READS=1` and the dedicated PostgreSQL read role. Call the Rust listener directly with an existing human Bearer session. The Vite session switch below selects the account session routes independently of the public widget switch. Keep bearer values out of URLs, diagnostic logs and command history.

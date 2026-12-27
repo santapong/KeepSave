@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from check_image_reports import summary
+from check_image_reports import combine, summary
 
 
 class ImageReportTests(unittest.TestCase):
@@ -34,6 +34,29 @@ class ImageReportTests(unittest.TestCase):
             {"ruleId": "credential-rule", "message": {"text": "do not print"}},
         ]
         self.assertEqual(self.summarize([run]), (4, ["CVE-2026-10000", "GHSA-1234-5678-abcd"]))
+
+    def test_combined_report_preserves_every_result_and_rebases_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for name, ids in (("backend", ["a", "b"]), ("frontend", ["b", "c"])):
+                driver = {"name": "Trivy", "version": "fixture", "rules": [{"id": key} for key in ids]}
+                run = {"tool": {"driver": driver}, "properties": {"imageName": name},
+                       "results": [{"ruleId": key, "ruleIndex": i, "message": {"text": name}}
+                                   for i, key in enumerate(ids)]}
+                file = directory / f"trivy-{name}.sarif"
+                file.write_text(json.dumps({"version": "2.1.0", "runs": [run]}))
+            self.assertEqual(combine(directory), 4)
+            merged = json.loads((directory / "trivy.sarif").read_text())["runs"][0]
+            self.assertEqual([r["id"] for r in merged["tool"]["driver"]["rules"]], ["a", "b", "c"])
+            self.assertEqual([r["ruleIndex"] for r in merged["results"]], [0, 1, 1, 2])
+            self.assertEqual([r["message"]["text"] for r in merged["results"]],
+                             ["backend", "backend", "frontend", "frontend"])
+            self.assertEqual(len(merged["properties"]["images"]), 2)
+            broken = json.loads(file.read_text())
+            broken["runs"][0]["results"][1]["ruleIndex"] = 0
+            file.write_text(json.dumps(broken))
+            with self.assertRaises(ValueError):
+                combine(directory)
 
     def test_rejects_partial_or_unrelated_reports(self):
         tool = {"driver": {"name": "Trivy"}}

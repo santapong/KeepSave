@@ -244,3 +244,32 @@ pub(crate) async fn identity(
         tx,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Claims;
+    use serde_json::json;
+
+    #[test]
+    fn session_timestamps_require_integer_seconds() {
+        let input = json!({
+            "user_id": "00000000-0000-4000-8000-000000000001",
+            "token_type": "human",
+            "exp": 1_800_000_000,
+            "nbf": 1_700_000_000
+        });
+        let claims = serde_json::from_value::<Claims>(input.clone()).unwrap();
+        assert_eq!(claims.exp, 1_800_000_000);
+        assert_eq!(claims.nbf, Some(1_700_000_000));
+        for field in ["exp", "nbf"] {
+            for value in [json!("1800000000"), json!(true), json!(1.5), json!([])] {
+                let mut invalid = input.clone();
+                invalid[field] = value;
+                assert!(serde_json::from_value::<Claims>(invalid).is_err());
+            }
+        }
+        let mut missing = input;
+        missing.as_object_mut().unwrap().remove("exp");
+        assert!(serde_json::from_value::<Claims>(missing).is_err());
+    }
+}
