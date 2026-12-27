@@ -3,12 +3,12 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/netip"
 	"os"
 	"os/exec"
 	"strings"
@@ -108,8 +108,8 @@ Commands:
 Environment Variables:
   KEEPSAVE_API_URL          Direct API URL (default: http://localhost:8080)
                             Use HTTPS for remote servers. Redirects are refused.
-  KEEPSAVE_API_KEY          API key for authentication
-  KEEPSAVE_TOKEN            JWT token for authentication
+  KEEPSAVE_API_KEY          Scoped key, preferred for pull and run only
+  KEEPSAVE_TOKEN            Sign-in token required for management and doctor
   KEEPSAVE_PROJECT_ID       Default project ID
 
 Examples:
@@ -156,7 +156,7 @@ func (c *CLI) cmdLogin(args []string) error {
 	defer clear(password)
 
 	body := map[string]string{"email": email, "password": string(password)}
-	resp, err := c.doRequest("POST", "/api/v1/auth/login", body)
+	resp, err := c.doRequest(endpoint{op: opLogin}, body)
 	if err != nil {
 		return fmt.Errorf("login failed: %w", err)
 	}
@@ -197,7 +197,7 @@ func (c *CLI) cmdPull(args []string) error {
 		return fmt.Errorf("project ID required (--project or KEEPSAVE_PROJECT_ID)")
 	}
 
-	resp, err := c.doRequest("GET", fmt.Sprintf("/api/v1/projects/%s/secrets?environment=%s", projectID, env), nil)
+	resp, err := c.doRequest(endpoint{op: opRead, project: projectID, environment: env}, nil)
 	if err != nil {
 		return fmt.Errorf("pulling secrets: %w", err)
 	}
@@ -268,7 +268,7 @@ func (c *CLI) cmdRun(args []string) error {
 		return fmt.Errorf("project ID required (--project or KEEPSAVE_PROJECT_ID)")
 	}
 
-	resp, err := c.doRequest("GET", fmt.Sprintf("/api/v1/projects/%s/secrets?environment=%s", projectID, env), nil)
+	resp, err := c.doRequest(endpoint{op: opRead, project: projectID, environment: env}, nil)
 	if err != nil {
 		return fmt.Errorf("fetching secrets: %w", err)
 	}
@@ -358,7 +358,7 @@ func (c *CLI) cmdPush(args []string) error {
 		"overwrite":   overwrite,
 	}
 
-	resp, err := c.doRequest("POST", fmt.Sprintf("/api/v1/projects/%s/env-import", projectID), body)
+	resp, err := c.doRequest(endpoint{op: opImport, project: projectID}, body)
 	if err != nil {
 		return fmt.Errorf("pushing secrets: %w", err)
 	}
@@ -427,7 +427,7 @@ func (c *CLI) cmdPromote(args []string) error {
 		"notes":              notes,
 	}
 
-	resp, err := c.doRequest("POST", fmt.Sprintf("/api/v1/projects/%s/promote", projectID), body)
+	resp, err := c.doRequest(endpoint{op: opPromote, project: projectID}, body)
 	if err != nil {
 		return fmt.Errorf("promoting secrets: %w", err)
 	}
@@ -445,7 +445,7 @@ func (c *CLI) cmdPromote(args []string) error {
 
 // cmdProjects lists all projects
 func (c *CLI) cmdProjects(args []string) error {
-	resp, err := c.doRequest("GET", "/api/v1/projects", nil)
+	resp, err := c.doRequest(endpoint{op: opProjects}, nil)
 	if err != nil {
 		return fmt.Errorf("listing projects: %w", err)
 	}
@@ -491,7 +491,7 @@ func (c *CLI) cmdExport(args []string) error {
 		return fmt.Errorf("project ID required (--project or KEEPSAVE_PROJECT_ID)")
 	}
 
-	resp, err := c.doRequest("GET", fmt.Sprintf("/api/v1/projects/%s/env-export?environment=%s", projectID, env), nil)
+	resp, err := c.doRequest(endpoint{op: opExport, project: projectID, environment: env}, nil)
 	if err != nil {
 		return fmt.Errorf("exporting secrets: %w", err)
 	}
@@ -508,21 +508,7 @@ func (c *CLI) cmdImport(args []string) error {
 	return c.cmdPush(args)
 }
 
-// Never replay an import or forward credentials to another endpoint. Use a
-// per-call client so injected transports and timeout settings remain intact.
-func (c *CLI) sendDirect(req *http.Request) (*http.Response, error) {
-	host := req.URL.Hostname()
-	ip, _ := netip.ParseAddr(host)
-	loopback := strings.EqualFold(host, "localhost") || ip.IsLoopback()
-	if host == "" || req.URL.User != nil || (req.URL.Scheme != "https" && !(req.URL.Scheme == "http" && loopback)) {
-		return nil, errors.New("use a direct HTTPS application URL or HTTP on loopback")
-	}
-	client := *c.client
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return client.Do(req)
-}
-
-func (c *CLI) doRequest(method, path string, body interface{}) (map[string]interface{}, error) {
+func (c *CLI) doRequest(target endpoint, body interface{}) (map[string]interface{}, error) {
 	var bodyReader io.Reader
 	if body != nil {
 		jsonBody, err := json.Marshal(body)
@@ -532,23 +518,9 @@ func (c *CLI) doRequest(method, path string, body interface{}) (map[string]inter
 		bodyReader = bytes.NewReader(jsonBody)
 	}
 
-	req, err := http.NewRequest(method, strings.TrimRight(c.apiURL, "/")+path, bodyReader)
+	resp, err := c.sendDirect(context.Background(), target, bodyReader)
 	if err != nil {
-		return nil, errors.New("invalid API request")
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	if path != "/api/v1/auth/login" {
-		if c.apiKey != "" {
-			req.Header.Set("X-API-Key", c.apiKey)
-		} else if c.token != "" {
-			req.Header.Set("Authorization", "Bearer "+c.token)
-		}
-	}
-
-	resp, err := c.sendDirect(req)
-	if err != nil {
-		return nil, errors.New("could not reach the configured API directly")
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
