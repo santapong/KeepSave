@@ -31,6 +31,12 @@ func TestNativeRedirectUsesOnlyConfiguredAuthority(t *testing.T) {
 		{"https://vault.example.invalid", "other.example.invalid", "/login", ""},
 		{"https://vault.example.invalid", "vault.example.invalid:8000", "/login", ""},
 		{"https://vault.example.invalid", "vault.example.invalid", "http://other.example.invalid/login", ""},
+		{"https://vault.example.invalid", "vault.example.invalid", "//other.example.invalid/path", ""},
+		{"https://vault.example.invalid", "vault.example.invalid", "/%2Fother.example.invalid", ""},
+		{"https://vault.example.invalid", "vault.example.invalid", "/%5Cother.example.invalid", ""},
+		{"https://vault.example.invalid", "vault.example.invalid", "/reports/a%5Cb", ""},
+		{"https://vault.example.invalid", "vault.example.invalid", "/reports/%0D", ""},
+		{"https://vault.example.invalid", "vault.example.invalid", "/help/first%20steps", "https://vault.example.invalid/help/first%20steps"},
 	} {
 		handler, err := nativeRedirectHandler(tc.origin)
 		if err != nil {

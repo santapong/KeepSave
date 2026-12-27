@@ -16,6 +16,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/santapong/KeepSave/backend/internal/api"
 	"github.com/santapong/KeepSave/backend/internal/auth"
@@ -505,8 +506,12 @@ func nativeRedirectHandler(origin string) (http.Handler, error) {
 		host = strings.TrimSuffix(host, ":"+port)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Check the decoded path. Reject ambiguous separators even when
+		// encoded, while preserving normal escapes in the resulting URL.
+		rest, rooted := strings.CutPrefix(r.URL.Path, "/")
 		if (!strings.EqualFold(r.Host, host) && !strings.EqualFold(r.Host, host+":80")) ||
-			r.URL.IsAbs() || r.URL.Host != "" || !strings.HasPrefix(r.URL.Path, "/") {
+			r.URL.IsAbs() || r.URL.Host != "" || !rooted || strings.HasPrefix(rest, "/") ||
+			strings.Contains(rest, "\\") || strings.IndexFunc(rest, unicode.IsControl) >= 0 {
 			http.Error(w, "invalid redirect request", http.StatusBadRequest)
 			return
 		}
