@@ -45,7 +45,13 @@ func toolError(c *gin.Context, e error) {
 	}
 }
 func toolBind(c *gin.Context, v any) bool {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128<<10)
+	return bindLimitedJSON(c, v, 128<<10)
+}
+
+// Shared by endpoints that reject duplicate, mixed-case and unknown JSON fields.
+// Never reflect invalid input or log a decoder error containing the request.
+func bindLimitedJSON(c *gin.Context, v any, limit int64) bool {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 	raw, e := io.ReadAll(c.Request.Body)
 	defer clear(raw)
 	if e != nil || !toolUniqueJSON(raw) {

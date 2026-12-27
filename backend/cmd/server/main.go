@@ -78,6 +78,7 @@ func main() {
 		os.Exit(1)
 	}
 	cryptoSvc, err := crypto.NewService(masterKey)
+	crypto.SecureZero(masterKey)
 	if err != nil {
 		logger.Error("failed to create crypto service", map[string]interface{}{"error": err.Error()})
 		os.Exit(1)

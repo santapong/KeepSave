@@ -325,3 +325,24 @@ it('requires a committed 204 before confirming a session revoke or method remova
     }));
   }
 });
+
+describe('API key mutation contracts', () => {
+  it('requires a confirmed 201 and a confirmed 204, never an intermediate success', async () => {
+    const { createAPIKey, deleteAPIKey } = await import('./client');
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 202, json: async () => ({}) });
+    await expect(createAPIKey('importer', 'project', ['read:IMPORT_*'], 'alpha')).rejects.toThrow(/could not confirm/i);
+    await expect(deleteAPIKey('key')).rejects.toThrow(/could not confirm/i);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps all-environment UI markers out of the grant body', async () => {
+    const { createAPIKey } = await import('./client');
+    const expires_at = '2027-01-01T00:00:00Z';
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 201, json: async () => ({}) });
+    await createAPIKey('importer', 'project', ['read:IMPORT_*'], undefined, expires_at);
+    expect(global.fetch).toHaveBeenCalledWith('/api/v1/api-keys', expect.objectContaining({
+      method: 'POST', redirect: 'error', cache: 'no-store',
+      body: JSON.stringify({ name: 'importer', project_id: 'project', scopes: ['read:IMPORT_*'], expires_at }),
+    }));
+  });
+});

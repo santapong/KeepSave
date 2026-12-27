@@ -20,6 +20,7 @@ func NewAPIKeyHandler(apikeyService *service.APIKeyService) *APIKeyHandler {
 }
 
 func (h *APIKeyHandler) Create(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	var req CreateAPIKeyRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		WrapError(c, Wrap(ErrInvalidInput, err))
@@ -69,6 +70,7 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 }
 
 func (h *APIKeyHandler) List(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	userID, authedOK := getUserID(c)
 	if !authedOK {
 		return

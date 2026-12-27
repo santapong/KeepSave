@@ -30,6 +30,7 @@ export function ProjectDetailPage() {
   const [exporting, setExporting] = useState(false);
   const [exportPickerOpen, setExportPickerOpen] = useState(false);
   const [rotating, setRotating] = useState(false);
+  const [rotationVersion, setRotationVersion] = useState(0);
   const [rotateModalOpen, setRotateModalOpen] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
@@ -85,13 +86,14 @@ export function ProjectDetailPage() {
     }
   }
 
-  // Task A.1: Rotate all keys, gated by TypedConfirmModal (destructive).
+  // Project storage rotation does not revoke workload or provider access.
   async function handleRotateAll() {
     if (!id) return;
     setRotating(true);
     try {
       await rotateProjectKeys(id);
-      toast({ title: 'Keys rotated', description: 'All project keys have been rotated successfully.' });
+      setRotationVersion(current => current + 1);
+      toast({ title: 'Encryption key rotated', description: 'Current values were re-encrypted. API keys and provider tokens are unchanged.' });
     } catch (err) {
       toast({
         title: 'Rotation failed',
@@ -181,7 +183,7 @@ export function ProjectDetailPage() {
               )}
             </div>
             <button className="cz-btn" disabled={rotating} onClick={() => setRotateModalOpen(true)}>
-              {rotating ? 'Rotating…' : 'Rotate all'}
+              {rotating ? 'Rotating…' : 'Rotate encryption key'}
             </button>
             <button className="cz-btn cz-btn-primary" onClick={() => navigate(`/projects/${id}/promote`)}>
               <Plus size={14} /> Promote
@@ -234,17 +236,17 @@ export function ProjectDetailPage() {
           <Route path="promotions" element={<PromotionsList projectId={id!} />} />
           <Route path="audit" element={enabled('team_vault') ? <SafeAuditPanel key={id} projectId={id!} /> : <AuditLogViewer projectId={id!} />} />
           <Route path="lifecycle" element={enabled('team_vault') ? <SecretLifecyclePanel key={id} projectId={id!} /> : <p className="cz-muted">Lifecycle controls are unavailable on this installation.</p>} />
-          <Route path="api-keys" element={<ProjectAPIKeysPanel projectId={id!} />} />
+          <Route path="api-keys" element={<ProjectAPIKeysPanel projectId={id!} rotationVersion={rotationVersion} />} />
         </Routes>
       </div>
 
       <TypedConfirmModal
         open={rotateModalOpen}
         onOpenChange={setRotateModalOpen}
-        title="Rotate all project keys"
-        description={`Rotate the data encryption keys for "${project.name}". Current secrets will use a fresh key. Retained history and promotion snapshots remain readable through their original keys.`}
+        title="Rotate project encryption key"
+        description={`Rotate the data encryption key for "${project.name}". API keys and provider tokens will stay valid. Retained history and promotion snapshots remain readable through their original keys.`}
         confirmPhrase={project.name}
-        confirmLabel="Rotate keys"
+        confirmLabel="Rotate encryption key"
         onConfirm={handleRotateAll}
       />
     </Page>

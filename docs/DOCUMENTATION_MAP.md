@@ -7,7 +7,7 @@ Current entry points are in [the hub](README.md) and [status](STATUS.md).
 Historical bodies and dated execution evidence remain distinct from current
 source explanations. Retained client examples may still need repair/qualification.
 
-**205 documents.** Regenerate with `python3 scripts/check_docs.py --write-map`.
+**206 documents.** Regenerate with `python3 scripts/check_docs.py --write-map`.
 Validate with `python3 scripts/check_docs.py`. The checker reports unresolved
 historical/vendored links separately; it does not imply those old examples work.
 
@@ -147,6 +147,7 @@ historical/vendored links separately; it does not imply those old examples work.
 | [docs/design/2026-10-02-product-roadmap/README.md](design/2026-10-02-product-roadmap/README.md) | Dated plan / implementation / publication |
 | [docs/design/2026-10-02-product-roadmap/RESEARCH.md](design/2026-10-02-product-roadmap/RESEARCH.md) | Dated plan / implementation / publication |
 | [docs/design/2026-10-24-gargantua/README.md](design/2026-10-24-gargantua/README.md) | Dated plan / implementation / publication |
+| [docs/design/2026-12-27-workload-safety/README.md](design/2026-12-27-workload-safety/README.md) | Dated plan / implementation / publication |
 | [docs/design/BLACK_HOLE_LANDING.md](design/BLACK_HOLE_LANDING.md) | Dated plan / implementation / publication |
 | [docs/grovernance_integration.md](grovernance_integration.md) | Historical observation / research |
 | [docs/medqcnn_integration.md](medqcnn_integration.md) | Historical observation / research |

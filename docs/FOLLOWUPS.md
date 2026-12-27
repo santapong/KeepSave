@@ -321,7 +321,7 @@ Top-of-list = highest leverage. Order matters — anything blocking a 30-day act
 - **Related:** ROLES_30_60_90 §3 "Backend 60d".
 
 ### 7. Nonce-collision monitoring per DEK
-- **Status:** No counter. ADR-0001 names the 2^32 GCM safety boundary.
+- **Status, 2026-12-27:** [Local implementation for review](design/2026-12-27-workload-safety/README.md). PostgreSQL migration 034 guards retained revision nonces and counts committed non-delete revisions per stored key ID. The owner panel warns at 2^28 for the active data key. This does not measure discarded attempts, pre-enrollment operations or other installations. Production migration, monitoring and custody acceptance are open.
 - **Why it matters:** We are nowhere near 2^32 today, but "nowhere near" without measurement is wishful thinking. Add a counter and an alert at 2^28.
 - **Owner:** Backend Engineer.
 - **Due:** End of Phase A (90 days).

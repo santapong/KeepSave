@@ -15,6 +15,25 @@ WITH projection(tbl, cols) AS (VALUES
       AND c.relkind IN ('r','v','p','m','f')
 )
 SELECT current_user=session_user
+   -- Do not admit a writer against a pre-034 schema or a disabled
+   -- journal guard. Catalog inspection needs no access to vault values.
+   AND to_regclass('public.vault_key_usage') IS NOT NULL
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_index i
+       WHERE i.indrelid=to_regclass('public.vault_revisions')
+         AND i.indexrelid=to_regclass('public.vault_revision_key_nonce')
+         AND i.indisunique AND i.indisready AND i.indisvalid AND i.indnkeyatts=2
+         AND pg_catalog.pg_get_indexdef(i.indexrelid,1,true)='key_id'
+         AND pg_catalog.pg_get_indexdef(i.indexrelid,2,true)='nonce'
+         AND pg_catalog.pg_get_expr(i.indpred,i.indrelid)='(octet_length(nonce) = 12)'
+   )
+   AND EXISTS (
+       SELECT 1 FROM pg_catalog.pg_trigger t
+       WHERE t.tgrelid=to_regclass('public.vault_revisions')
+         AND t.tgname='vault_count_sealed_revision' AND t.tgenabled IN ('O','A')
+         AND t.tgtype=5 -- AFTER INSERT FOR EACH ROW
+         AND t.tgfoid=to_regprocedure('public.keepsave_count_sealed_revision()')
+   )
    AND NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls)
    AND NOT EXISTS (
        SELECT 1 FROM unnest(ARRAY[$1::text,$2::text]) login(name)

@@ -172,6 +172,7 @@ func (s *KeyRotationService) VerifyProjectEncryption(projectID uuid.UUID) ([]mod
 		return nil, fmt.Errorf("decrypting DEK: %w", err)
 	}
 
+	defer crypto.SecureZero(dek)
 	envs, err := s.envRepo.ListByProjectID(projectID)
 	if err != nil {
 		return nil, fmt.Errorf("listing environments: %w", err)
@@ -186,7 +187,8 @@ func (s *KeyRotationService) VerifyProjectEncryption(projectID uuid.UUID) ([]mod
 		}
 
 		for _, secret := range secrets {
-			_, err := crypto.Decrypt(dek, secret.EncryptedValue, secret.ValueNonce)
+			plain, err := crypto.Decrypt(dek, secret.EncryptedValue, secret.ValueNonce)
+			crypto.SecureZero(plain)
 			if err != nil {
 				failedSecrets = append(failedSecrets, secret)
 			}

@@ -1,4 +1,4 @@
-import type { BatchRequest, BatchResponse, Capabilities, Session, Revision, Record as VaultRecord, Bundle, Verification, RestorePreview, RestoreSelection, RestoredRecords } from './coreTypes';
+import type { KeySafety, KeyPreview, BatchRequest, BatchResponse, Capabilities, Session, Revision, Record as VaultRecord, Bundle, Verification, RestorePreview, RestoreSelection, RestoredRecords } from './coreTypes';
 import type {
   AuthResponse,
   Project,
@@ -214,7 +214,7 @@ const unconfirmedWrite = 'Could not confirm the save. Reload the secret and chec
 export async function request<T>(
   path: string,
   options: RequestInit = {},
-  operation?: 'secret-write'
+  operation?: 'secret-write' | 'key-create' | 'key-revoke'
 ): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -241,6 +241,10 @@ export async function request<T>(
 
   if (getToken() !== token) throw new Error('Your account changed. Reload before continuing.');
 
+  if (response.ok && ((operation === 'key-create' && response.status !== 201) ||
+    (operation === 'key-revoke' && response.status !== 204))) {
+    throw new Error('Could not confirm the API key change. Refresh before trying again.');
+  }
   if (writingSecret && response.status === 409) {
     throw new Error('This secret changed. Reload its latest revision before saving again.');
   }
@@ -452,29 +456,44 @@ export async function listAuditLog(projectId: string, limit = 50): Promise<Audit
 
 // API Keys
 export async function listAPIKeys(): Promise<APIKey[]> {
-  const data = await request<{ api_keys: APIKey[] }>('/api-keys');
+  const data = await request<{ api_keys: APIKey[] }>('/api-keys', { cache: 'no-store', redirect: 'error' });
   return data.api_keys;
+}
+
+export type { KeyPreview, KeySafety } from './coreTypes';
+
+export function previewAPIKey(projectId: string, scopes: string[], environment?: string): Promise<KeyPreview> {
+  return request('/api-keys/preview', {
+    method: 'POST', cache: 'no-store', redirect: 'error',
+    body: JSON.stringify({ project_id: projectId, scopes, environment }),
+  });
+}
+
+export function getKeySafety(projectId: string): Promise<KeySafety> {
+  return request(`/projects/${encodeURIComponent(projectId)}/key-safety`, { cache: 'no-store', redirect: 'error' });
 }
 
 export async function createAPIKey(
   name: string,
   projectId: string,
   scopes: string[],
-  environment?: string
+  environment?: string,
+  expiresAt?: string
 ): Promise<{ api_key: APIKey; raw_key: string }> {
   return request('/api-keys', {
-    method: 'POST',
+    method: 'POST', cache: 'no-store', redirect: 'error',
     body: JSON.stringify({
       name,
       project_id: projectId,
       scopes,
       environment,
+      expires_at: expiresAt,
     }),
-  });
+  }, 'key-create');
 }
 
 export async function deleteAPIKey(id: string): Promise<void> {
-  await request(`/api-keys/${id}`, { method: 'DELETE' });
+  await request(`/api-keys/${encodeURIComponent(id)}`, { method: 'DELETE', cache: 'no-store', redirect: 'error' }, 'key-revoke');
 }
 
 // User lookup

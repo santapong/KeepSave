@@ -2,7 +2,7 @@
 
 Features:
     - Full CRUD for projects, secrets, promotions, and API keys
-    - Automatic retry with exponential backoff
+    - Automatic retry with exponential backoff for GET requests
     - Circuit breaker for API resilience
     - Batch secret fetch
     - In-memory cache with TTL
@@ -15,6 +15,13 @@ import threading
 import urllib.request
 import urllib.error
 from typing import Any, Dict, List, Optional
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Keep credentials and bodies on the configured API origin."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class KeepSaveError(Exception):
@@ -151,9 +158,11 @@ class KeepSaveClient:
     ):
         self._auth_lock = threading.RLock()
         self._credential_generation = 0
+        self._cache_epoch = 0
         self.base_url = base_url.rstrip("/")
         self.token = token
         self.api_key = api_key
+        self._opener = urllib.request.build_opener(_NoRedirect())
         self._timeout = timeout
         self._max_retries = max_retries
         self._cache = _Cache(ttl=cache_ttl)
@@ -165,8 +174,25 @@ class KeepSaveClient:
             )
 
     def clear_cache(self) -> None:
-        """Clear the local secret cache."""
-        self._cache.clear()
+        """Discard cached values and prevent pending reads from refilling the cache."""
+        with self._auth_lock:
+            self._cache_epoch += 1
+            self._cache.clear()
+
+    def _invalidate_project(self, project_id: str) -> None:
+        with self._auth_lock:
+            self._cache_epoch += 1
+            self._cache.invalidate(f"secrets:{project_id}:")
+
+    def _vault_mutation(
+        self, project_id: str, method: str, path: str, body: Optional[dict] = None
+    ) -> dict:
+        # Reads may overlap a commit, even when its response is lost.
+        self._invalidate_project(project_id)
+        try:
+            return self._request(method, path, body)
+        finally:
+            self._invalidate_project(project_id)
 
     @property
     def token(self) -> Optional[str]:
@@ -207,7 +233,10 @@ class KeepSaveClient:
 
         last_error: Optional[Exception] = None
 
-        for attempt in range(self._max_retries + 1):
+        # A timeout can follow a committed change. Never replay mutations or
+        # audited POST batches. Callers must reconcile uncertain outcomes.
+        retries = self._max_retries if method == "GET" else 0
+        for attempt in range(retries + 1):
             try:
                 result = self._do_request(method, path, body, human)
                 if self._breaker:
@@ -215,7 +244,7 @@ class KeepSaveClient:
                 return result
             except Exception as e:
                 last_error = e
-                if not self._is_retryable(e) or attempt == self._max_retries:
+                if not self._is_retryable(e) or attempt == retries:
                     if self._breaker:
                         self._breaker.on_failure()
                     raise
@@ -227,6 +256,8 @@ class KeepSaveClient:
     def _do_request(self, method: str, path: str, body: Optional[dict] = None, human: bool = False) -> dict:
         with self._auth_lock:
             token, api_key = self._token, self._api_key
+        if path.endswith("/workload-health") and not api_key:
+            raise KeepSaveError("A workload API key is required", 401)
         if human and not token:
             raise KeepSaveError("A human bearer session is required", 401)
         url = f"{self.base_url}/api/v1{path}"
@@ -241,7 +272,7 @@ class KeepSaveClient:
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
 
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+            with self._opener.open(req, timeout=self._timeout) as resp:
                 if resp.status == 204:
                     return {}
                 return json.loads(resp.read().decode("utf-8"))
@@ -318,8 +349,7 @@ class KeepSaveClient:
 
     def delete_project(self, project_id: str) -> None:
         """Delete a project."""
-        self._cache.invalidate(f"secrets:{project_id}")
-        self._request("DELETE", f"/projects/{project_id}")
+        self._vault_mutation(project_id, "DELETE", f"/projects/{project_id}")
 
     # ── Secrets ──────────────────────────────────────────────────────
 
@@ -327,34 +357,56 @@ class KeepSaveClient:
         """List secrets for a project in a given environment. Results are cached."""
         with self._auth_lock:
             generation = self._credential_generation
-        cache_key = f"secrets:{project_id}:{environment}:{generation}"
-        cached = self._cache.get(cache_key)
-        if cached is not None:
-            return cached
+            epoch = self._cache_epoch
+            cache_key = f"secrets:{project_id}:{environment}:{generation}"
+            cached = self._cache.get(cache_key)
+            if cached is not None:
+                return cached
 
         resp = self._request("GET", f"/projects/{project_id}/secrets?environment={environment}")
         secrets = resp.get("secrets", [])
-        self._cache.set(cache_key, secrets)
+        with self._auth_lock:
+            if generation != self._credential_generation:
+                raise KeepSaveError("Credentials changed during request", 401)
+            if epoch == self._cache_epoch:
+                self._cache.set(cache_key, secrets)
         return secrets
 
     def create_secret(self, project_id: str, key: str, value: str, environment: str) -> dict:
         """Create a secret."""
-        self._cache.invalidate(f"secrets:{project_id}:{environment}")
-        resp = self._request("POST", f"/projects/{project_id}/secrets", {
+        resp = self._vault_mutation(project_id, "POST", f"/projects/{project_id}/secrets", {
             "key": key, "value": value, "environment": environment,
         })
         return resp.get("secret", {})
 
-    def update_secret(self, project_id: str, secret_id: str, value: str) -> dict:
-        """Update a secret value."""
-        self._cache.invalidate(f"secrets:{project_id}")
-        resp = self._request("PUT", f"/projects/{project_id}/secrets/{secret_id}", {"value": value})
+    def update_secret(
+        self, project_id: str, secret_id: str, value: str, *, expected_revision: Optional[int] = None
+    ) -> dict:
+        """Guard an update with the observed revision. Omission preserves legacy unconditional updates.
+
+        A stale revision raises KeepSaveError with code 409. Fetch current state
+        before deciding whether to write again, including after a timeout.
+        """
+        body: Dict[str, Any] = {"value": value}
+        if expected_revision is not None:
+            if type(expected_revision) is not int or not 1 <= expected_revision < 2**63:
+                raise ValueError("expected_revision must be a positive 64-bit integer")
+            body["expected_revision"] = expected_revision
+        resp = self._vault_mutation(project_id, "PUT", f"/projects/{project_id}/secrets/{secret_id}", body)
         return resp.get("secret", {})
+
+    def report_workload_health(self, project_id: str, status: str) -> None:
+        """Send one self-reported outcome. No URLs, values or exception text are accepted."""
+        from urllib.parse import quote
+        if status not in ("success", "vault_denied", "provider_rejected", "provider_unavailable"):
+            raise ValueError("Unsupported workload status")
+        if not self.api_key:
+            raise KeepSaveError("A workload API key is required", 401)
+        self._request("POST", f"/projects/{quote(project_id, safe='')}/workload-health", {"status": status})
 
     def delete_secret(self, project_id: str, secret_id: str) -> None:
         """Delete a secret."""
-        self._cache.invalidate(f"secrets:{project_id}")
-        self._request("DELETE", f"/projects/{project_id}/secrets/{secret_id}")
+        self._vault_mutation(project_id, "DELETE", f"/projects/{project_id}/secrets/{secret_id}")
 
     def batch_get_secrets(self, project_id: str, environment: str, keys: List[str]) -> dict:
         """Batch fetch multiple secrets by key name in a single request.
@@ -367,7 +419,7 @@ class KeepSaveClient:
 
     def refresh_secrets(self, project_id: str, environment: str) -> list:
         """Re-fetch secrets from server, bypassing cache. Useful after key rotation."""
-        self._cache.invalidate(f"secrets:{project_id}:{environment}")
+        self._invalidate_project(project_id)
         return self.list_secrets(project_id, environment)
 
     # ── Promotions ───────────────────────────────────────────────────
@@ -385,8 +437,7 @@ class KeepSaveClient:
             body["keys"] = keys
         if notes:
             body["notes"] = notes
-        self._cache.invalidate(f"secrets:{project_id}:{target}")
-        resp = self._request("POST", f"/projects/{project_id}/promote", body)
+        resp = self._vault_mutation(project_id, "POST", f"/projects/{project_id}/promote", body)
         return resp.get("promotion", {})
 
     def promote_diff(self, project_id: str, source: str, target: str) -> list:
@@ -414,14 +465,16 @@ class KeepSaveClient:
 
     def delete_api_key(self, key_id: str) -> None:
         """Delete an API key."""
-        self._request("DELETE", f"/api-keys/{key_id}")
+        try:
+            self._request("DELETE", f"/api-keys/{key_id}")
+        finally:
+            self.clear_cache()
 
     # ── Key Rotation ─────────────────────────────────────────────────
 
     def rotate_keys(self, project_id: str) -> dict:
         """Rotate encryption keys for a project. Invalidates local cache."""
-        self._cache.invalidate(f"secrets:{project_id}")
-        return self._request("POST", f"/projects/{project_id}/rotate-keys")
+        return self._vault_mutation(project_id, "POST", f"/projects/{project_id}/rotate-keys")
 
     # ── Import/Export ────────────────────────────────────────────────
 
@@ -433,8 +486,7 @@ class KeepSaveClient:
     def import_env(self, project_id: str, environment: str, content: str,
                    overwrite: bool = False) -> dict:
         """Import secrets from .env content."""
-        self._cache.invalidate(f"secrets:{project_id}:{environment}")
-        resp = self._request("POST", f"/projects/{project_id}/env-import", {
+        resp = self._vault_mutation(project_id, "POST", f"/projects/{project_id}/env-import", {
             "environment": environment, "content": content, "overwrite": overwrite,
         })
         return resp.get("result", {})

@@ -650,6 +650,19 @@ class SecretWriteParity(SecretReadParity):
             finally:
                 f._sql(f'GRANT {grant} TO parity_mutator;')
             f._json('/readyz', 200)
+        for remove, restore in [
+            ('ALTER TABLE vault_revisions DISABLE TRIGGER vault_count_sealed_revision',
+             'ALTER TABLE vault_revisions ENABLE TRIGGER vault_count_sealed_revision'),
+            ('DROP INDEX vault_revision_key_nonce',
+             'CREATE UNIQUE INDEX vault_revision_key_nonce ON vault_revisions(key_id,nonce) WHERE octet_length(nonce)=12'),
+        ]:
+            f._sql(remove)
+            try:
+                f._json('/readyz', 503)
+                self._refuse_startup(AUTHORITY_ERROR)
+            finally:
+                f._sql(restore)
+            f._json('/readyz', 200)
         for method, path in [('DELETE', self.item), ('POST', self.item + '/versions/1/restore')]:
             assert f._request(path, method, self.owner)[0] == 404, 'unexpected vault write route'
         assert self._snapshot('postgres') == before, 'configuration probes changed the vault'

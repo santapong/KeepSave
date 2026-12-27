@@ -1218,6 +1218,44 @@ export type RunnerStatus = {
   "active": boolean;
 };
 
+export type KeyPreviewRequest = {
+  "project_id": string;
+  "scopes": Array<string>;
+  "environment"?: "alpha" | "uat" | "prod" | null;
+};
+
+export type KeyMatch = {
+  "environment": "alpha" | "uat" | "prod";
+  "key": string;
+};
+
+export type KeyPreview = {
+  "matches": Array<KeyMatch>;
+  "truncated": boolean;
+};
+
+export type WorkloadReportRequest = {
+  "status": "success" | "vault_denied" | "provider_rejected" | "provider_unavailable";
+};
+
+export type WorkloadReport = {
+  "key_id": string;
+  "status": "success" | "vault_denied" | "provider_rejected" | "provider_unavailable";
+  "reported_at": string;
+};
+
+export type DataKeyUsage = {
+  "sealed_revisions": number;
+  "warning_at": number;
+  "rotation_recommended": boolean;
+};
+
+export type KeySafety = {
+  "reports_supported": boolean;
+  "reports": Array<WorkloadReport>;
+  "encryption"?: DataKeyUsage;
+};
+
 export interface CoreOperations {
   "getCapabilities": {
     method: "GET";
@@ -2064,5 +2102,23 @@ export interface CoreOperations {
     path: "/runner/operations/status";
     request: RunnerStatusInput;
     responses: { "200": RunnerStatus; "400": Error; "401": Error; "403": Error; "409": Error; "503": Error; };
+  };
+  "previewAPIKey": {
+    method: "POST";
+    path: "/api-keys/preview";
+    request: KeyPreviewRequest;
+    responses: { "200": KeyPreview; "400": Error; "401": Error; "403": Error; "404": Error; "409": Error; "429": Error; "500": Error; "503": Error; };
+  };
+  "getKeySafety": {
+    method: "GET";
+    path: "/projects/{id}/key-safety";
+    request: undefined;
+    responses: { "200": KeySafety; "400": Error; "401": Error; "403": Error; "404": Error; "409": Error; "429": Error; "500": Error; "503": Error; };
+  };
+  "reportWorkloadHealth": {
+    method: "POST";
+    path: "/projects/{id}/workload-health";
+    request: WorkloadReportRequest;
+    responses: { "204": undefined; "400": Error; "401": Error; "403": Error; "404": Error; "409": Error; "429": Error; "500": Error; "503": Error; };
   };
 }

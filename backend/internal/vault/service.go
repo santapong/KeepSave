@@ -307,7 +307,9 @@ func (s *Service) PutTx(ctx context.Context, tx *sql.Tx, p policy.Principal, r R
 		return Record{}, err
 	}
 	defer crypto.SecureZero(dek)
-	cipher, nonce, err := crypto.Encrypt(dek, []byte(r.Value))
+	plain := []byte(r.Value)
+	cipher, nonce, err := crypto.Encrypt(dek, plain)
+	crypto.SecureZero(plain)
 	if err != nil {
 		return Record{}, err
 	}

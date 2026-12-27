@@ -276,6 +276,14 @@ func VerifyBackup(b Bundle, keys *crypto.Service) (Verification, error) {
 		}
 		lifecycleIDs[l.SecretID] = true
 	}
+	// Mirror migration 034 before a preview can describe a bundle as
+	// recoverable. Snapshots may copy an existing seal. They are not new
+	// revisions, and deletion tombstones have no nonce.
+	type sealID struct {
+		key   uuid.UUID
+		nonce [12]byte
+	}
+	seen := make(map[sealID]struct{}, len(m.Revisions))
 	for _, v := range m.Revisions {
 		entry, exists := entries[v.SecretID]
 		if !exists || v.Revision != counts[v.SecretID]+1 || v.Revision > entry.Record.Revision {
@@ -286,6 +294,14 @@ func VerifyBackup(b Bundle, keys *crypto.Service) (Verification, error) {
 			return Verification{}, errors.New("historical key dependency missing")
 		}
 		if v.Operation != "delete" {
+			if len(v.Nonce) != 12 {
+				return Verification{}, errors.New("invalid historical nonce length")
+			}
+			id := sealID{v.KeyID, [12]byte(v.Nonce)}
+			if _, ok := seen[id]; ok {
+				return Verification{}, errors.New("duplicate historical nonce under one data key")
+			}
+			seen[id] = struct{}{}
 			p, e := crypto.Decrypt(d, v.Ciphertext, v.Nonce)
 			crypto.SecureZero(p)
 			if e != nil {

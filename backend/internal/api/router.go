@@ -304,6 +304,7 @@ func NewRouter(d Dependencies) *gin.Engine {
 		projID.Use(JWTAuthMiddleware(jwtService), RequireProjectAccess(projectRepo))
 		{
 			projID.GET("", projectHandler.Get)
+			projID.GET("/key-safety", apikeyHandler.Safety)
 			projID.PUT("", projectHandler.Update)
 			projID.DELETE("", projectHandler.Delete)
 			// ADR-0006: authenticated mutation of a project's embed allow-list.
@@ -407,10 +408,13 @@ func NewRouter(d Dependencies) *gin.Engine {
 			rk.POST("", keyRotationHandler.RotateAllKeys)
 		}
 
+		v1.POST("/projects/:id/workload-health", APIKeyAuthMiddleware(jwtService, apikeyRepo), RequireProjectAccess(projectRepo), apikeyHandler.ReportHealth)
+
 		ak := v1.Group("/api-keys")
 		ak.Use(JWTAuthMiddleware(jwtService))
 		{
 			ak.POST("", apikeyHandler.Create)
+			ak.POST("/preview", apikeyHandler.Preview)
 			ak.GET("", apikeyHandler.List)
 			ak.DELETE("/:id", apikeyHandler.Delete)
 		}
@@ -467,7 +471,7 @@ func NewRouter(d Dependencies) *gin.Engine {
 		}
 
 		ag := v1.Group("/agent")
-		ag.Use(APIKeyAuthMiddleware(jwtService, apikeyRepo))
+		ag.Use(APIKeyAuthMiddleware(jwtService, apikeyRepo), requireAccountAction())
 		{
 			ag.GET("/activity", agentHandler.GetActivitySummary)
 		}
@@ -557,7 +561,7 @@ func NewRouter(d Dependencies) *gin.Engine {
 		}
 
 		app := v1.Group("/applications")
-		app.Use(APIKeyAuthMiddleware(jwtService, apikeyRepo))
+		app.Use(APIKeyAuthMiddleware(jwtService, apikeyRepo), requireAccountAction())
 		{
 			app.POST("", applicationHandler.Create)
 			app.GET("", applicationHandler.List)

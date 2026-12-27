@@ -165,6 +165,8 @@ Use a tracked human session or a write-scoped API key. A nonempty X-API-Key take
 
 ### Enable the writer
 
+The workload safety revision also requires Go migration 034. The startup and readiness checks require the valid per-key nonce index and an enabled insert counter on the public journal. No writer grant to the usage or health table is needed. [Read the migration preflight](../docs/design/2026-12-27-workload-safety/README.md#upgrade-and-rollback) first. The additional [workload suite](tests/workload_safety.robot) uses the Python SDK from this checkout, a Go issuer and the Rust data APIs against a single private PostgreSQL database. API key preview, owner inspection and workload reporting are Go control operations.
+
 1. Complete the [current-value setup](#current-secret-values). Only the local raw-key test profile is qualified here. Real custody through a production provider is a separate acceptance step.
 2. On a disposable database with the Go migrations already applied, have the schema owner create a separate non-owner login with CONNECT. Never reuse the reader, value-reader or session-writer login. Ensure only trusted owners can create objects in the public schema. Apply the [mutation grants](sql/secret-write-grants.sql) once. For example, with the intended database selected in psql, run `psql -X -v ON_ERROR_STOP=1 -v writer=secret_mutator -f sql/secret-write-grants.sql` from this directory.
 3. Keep the existing authenticated-read, project-metadata and secret-read configuration. Set `KEEPSAVE_RUST_SECRET_WRITES=1` and supply `KEEPSAVE_RUST_SECRET_WRITER_DATABASE_URL` privately for the dedicated login on the same local database. This opens up to two more connections. No additional wrapping or signing key is needed.
@@ -300,7 +302,7 @@ export KEEPSAVE_GO_CRYPTO_REFERENCE="$(dirname "$KEEPSAVE_GO_TEST_BINARY")/keeps
 (cd backend-rust/tests/go-interop && CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$KEEPSAVE_GO_CRYPTO_REFERENCE" .)
 (cd backend && CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$KEEPSAVE_GO_TEST_BINARY" ./cmd/server)
 unshare --user --map-current-user --net --keep-caps sh -ec \
-  'ip link set lo up; exec python3 -m robot --outputdir "$1" backend-rust/tests/auth_parity.robot backend-rust/tests/revocation_parity.robot backend-rust/tests/metadata_parity.robot backend-rust/tests/secret_read_parity.robot backend-rust/tests/batch_history_parity.robot backend-rust/tests/secret_write_parity.robot' \
+  'ip link set lo up; exec python3 -m robot --outputdir "$1" backend-rust/tests/auth_parity.robot backend-rust/tests/revocation_parity.robot backend-rust/tests/metadata_parity.robot backend-rust/tests/secret_read_parity.robot backend-rust/tests/batch_history_parity.robot backend-rust/tests/secret_write_parity.robot backend-rust/tests/workload_safety.robot' \
   parity "$REPORT_DIR"
 ```
 

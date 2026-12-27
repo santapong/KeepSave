@@ -97,6 +97,30 @@ func APIKeyScopeAllowsKey(c *gin.Context, action, key string) bool {
 	return apiKeyScopeAllowsKey(scopes, action, key)
 }
 
+// Applications and the activity summary have no environment or secret name
+// against which to check a restricted grant. Only the legacy bare action can
+// authorize these routes. The preceding middleware admits human sessions.
+func requireAccountAction() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if _, keyed := c.Get("api_key_id"); !keyed {
+			c.Next()
+			return
+		}
+		if _, restricted := c.Get("api_key_environment"); !restricted {
+			raw, _ := c.Get("api_key_scopes")
+			scopes, _ := raw.(models.StringList)
+			for _, scope := range scopes {
+				if actionGrants(scope, scopeForMethod(c.Request.Method)) {
+					c.Next()
+					return
+				}
+			}
+		}
+		c.Abort()
+		WrapError(c, ErrForbidden)
+	}
+}
+
 // targetEnvironment best-effort extracts the environment a request targets,
 // from the ?environment query param or a JSON body "environment" field. The
 // body is read and restored so the handler's own bind is unaffected. Returns

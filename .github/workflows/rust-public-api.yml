@@ -4,6 +4,7 @@ on:
     paths:
       - 'backend-rust/**'
       - 'backend/**'
+      - 'sdks/python/**'
       - 'frontend/vite.config.ts'
       - 'frontend/scripts/test-rust-public-proxy.mjs'
       - 'frontend/src/api/client.ts'
@@ -72,7 +73,7 @@ jobs:
               KEEPSAVE_GO_CRYPTO_REFERENCE="$4/go-crypto" \
               "$4/robot-venv/bin/python" -m robot --outputdir "$4/auth-parity-report/$5" \
                 tests/auth_parity.robot tests/revocation_parity.robot tests/metadata_parity.robot tests/secret_read_parity.robot \
-                tests/batch_history_parity.robot tests/secret_write_parity.robot
+                tests/batch_history_parity.robot tests/secret_write_parity.robot tests/workload_safety.robot
           ' sh "$(id -u)" "$(id -g)" "$HOME" "$RUNNER_TEMP" "$zone"
           done
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af

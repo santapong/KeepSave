@@ -13,6 +13,11 @@ pub(crate) fn audit_key(master: &[u8; 32]) -> Zeroizing<[u8; 32]> {
 }
 
 fn open(key: &[u8], nonce: &[u8], ciphertext: Vec<u8>) -> Option<Zeroizing<Vec<u8>>> {
+    // Reject malformed envelopes before allocating a key schedule. Keep
+    // empty plaintext valid (a tag alone is a valid authenticated value).
+    if ciphertext.len() < aead::AES_256_GCM.tag_len() {
+        return None;
+    }
     let mut buffer = Zeroizing::new(ciphertext);
     let nonce = Nonce::try_assume_unique_for_key(nonce).ok()?;
     let key = LessSafeKey::new(UnboundKey::new(&aead::AES_256_GCM, key).ok()?);
@@ -61,6 +66,7 @@ pub(crate) fn seal_value(
 ) -> Option<SealedValue> {
     let dek = open_dek(master, key_nonce, wrapped_key)?;
     let key = LessSafeKey::new(UnboundKey::new(&aead::AES_256_GCM, &dek).ok()?);
+    drop(dek); // Zero the unwrapped key as soon as ring has copied it.
     let mut nonce = [0; 12];
     SystemRandom::new().fill(&mut nonce).ok()?;
     let mut ciphertext = Zeroizing::new(Vec::with_capacity(
