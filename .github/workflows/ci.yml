@@ -339,6 +339,15 @@ jobs:
         id: build-frontend
         run: docker build -t keepsave-frontend:${{ github.sha }} ./frontend
 
+      - name: Verify unprivileged runtimes and NGINX configuration
+        run: |
+          test "$(docker image inspect --format '{{.Config.User}}' keepsave-backend:${{ github.sha }})" = '65532:65532'
+          test "$(docker image inspect --format '{{.Config.User}}' keepsave-frontend:${{ github.sha }})" = '101'
+          docker run --rm --network none --add-host api:127.0.0.1 --read-only \
+            --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp:size=16m \
+            --cpus 1 --memory 128m --pids-limit 32 --entrypoint nginx \
+            keepsave-frontend:${{ github.sha }} -t
+
       # Pin the installer and its source; verify published archive checksums
       # on every run instead of restoring an unchecked binary cache.
       - name: Install pinned Trivy
@@ -375,7 +384,9 @@ jobs:
           ignore-unfixed: true
       - name: Check both reports and summarize advisory IDs
         if: ${{ !cancelled() && steps.install-trivy.outcome == 'success' }}
-        run: python3 scripts/check_image_reports.py
+        run: |
+          python3 -B scripts/test_check_image_reports.py
+          python3 scripts/check_image_reports.py
       - name: Upload backend Trivy SARIF
         if: ${{ !cancelled() && hashFiles('trivy-backend.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7

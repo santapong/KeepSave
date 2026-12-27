@@ -18,12 +18,12 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /keepsave-worker ./cmd
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /keepsave-harness ./cmd/keepsave-harness
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /keepsave ./cmd/keepsave
 
-# Runtime stage: distroless static (Debian 12) `nonroot` variant (INF-1/INF-2).
+# Runtime stage: distroless static (Debian 13) `nonroot` variant (INF-1/INF-2).
 # - No shell, no package manager, no libc beyond what a static Go binary needs.
 # - Ships CA certificates and /etc/passwd with a `nonroot` (uid/gid 65532) user.
 # - Already runs as non-root by default; we make it explicit below.
-FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
-# tag: gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+# tag: gcr.io/distroless/static-debian13:nonroot
 
 WORKDIR /app
 
