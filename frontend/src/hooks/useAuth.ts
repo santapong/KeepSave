@@ -1,17 +1,10 @@
 import { useState, useCallback, useEffect } from 'react';
-import { isAuthenticated, setToken, invalidateBrowserSession, logoutCurrentSession } from '../api/client';
+import { sessionProfile, isAuthenticated, setToken, invalidateBrowserSession, logoutCurrentSession } from '../api/client';
 import type { User } from '../types';
 import { toast } from './useToast';
 
-const USER_KEY = 'keepsave_user';
-
 export function useAuth() {
-  const [user, setUser] = useState<User | null>(() => {
-    try {
-      const stored = localStorage.getItem(USER_KEY);
-      return stored ? JSON.parse(stored) : null;
-    } catch { return null; }
-  });
+  const [user, setUser] = useState<Pick<User, 'id' | 'email'> | null>(sessionProfile);
   const [authenticated, setAuthenticated] = useState(isAuthenticated);
 
   useEffect(() => {
@@ -43,8 +36,7 @@ export function useAuth() {
 
   const handleLogin = useCallback((userData: User, token: string) => {
     setToken(token);
-    localStorage.setItem(USER_KEY, JSON.stringify(userData));
-    setUser(userData);
+    setUser({ id: userData.id, email: userData.email });
     setAuthenticated(true);
   }, []);
 

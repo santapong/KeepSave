@@ -80,23 +80,16 @@ export async function logoutCurrentSession(): Promise<void> {
 /** Legacy keys that may have been used by older builds. Kept narrow on purpose. */
 const LEGACY_JWT_KEYS = ['jwt', 'auth_token'] as const;
 
-/**
- * The store backing the JWT. `sessionStorage` when available; falls back to
- * `localStorage` only if sessionStorage is unavailable (e.g. some privacy
- * modes), and finally to a no-op so SSR/tests never crash.
- */
+// Never fall back to origin-wide storage for a new session. An embedded
+// browser that blocks tab storage can retain a session only for this page.
+let pageToken: string | null = null;
+
 function tokenStore(): Storage | null {
   try {
-    if (typeof sessionStorage !== 'undefined') return sessionStorage;
+    return typeof sessionStorage === 'undefined' ? null : sessionStorage;
   } catch {
-    // sessionStorage access can throw in sandboxed iframes.
+    return null;
   }
-  try {
-    if (typeof localStorage !== 'undefined') return localStorage;
-  } catch {
-    // ignore
-  }
-  return null;
 }
 
 /**
@@ -105,6 +98,9 @@ function tokenStore(): Storage | null {
  * Idempotent. Call once at app boot.
  */
 export function migrateLegacyJWTKey(): void {
+  // Older dashboards saved a separate origin-wide profile. It cannot be
+  // reliably paired with this tab's token and is no longer used.
+  try { localStorage.removeItem('keepsave_user'); } catch { /* Optional. */ }
   const session = tokenStore();
   if (!session) return;
 
@@ -123,21 +119,20 @@ export function migrateLegacyJWTKey(): void {
     // ignore storage access errors
   }
 
-  // 2. If we already have a canonical token, just clean up legacy stragglers.
-  if (session.getItem(JWT_STORAGE_KEY)) {
-    clearLegacyKeys();
-    return;
-  }
-
-  // 3. Otherwise promote the first legacy token we find (from either store).
-  for (const legacy of LEGACY_JWT_KEYS) {
-    const value = readFromAnyStore(legacy);
-    if (value) {
-      session.setItem(JWT_STORAGE_KEY, value);
+  try {
+    if (session.getItem(JWT_STORAGE_KEY)) {
       clearLegacyKeys();
       return;
     }
-  }
+    for (const legacy of LEGACY_JWT_KEYS) {
+      const value = readFromAnyStore(legacy);
+      if (value) {
+        session.setItem(JWT_STORAGE_KEY, value);
+        clearLegacyKeys();
+        return;
+      }
+    }
+  } catch { /* Keep any legacy token intact if storage is inaccessible. */ }
 }
 
 function readFromAnyStore(key: string): string | null {
@@ -173,40 +168,55 @@ function clearLegacyKeys(): void {
 }
 
 function getToken(): string | null {
-  return tokenStore()?.getItem(JWT_STORAGE_KEY) ?? null;
+  if (pageToken) return pageToken;
+  try { return tokenStore()?.getItem(JWT_STORAGE_KEY) ?? null; }
+  catch { return null; }
 }
 
-/** Public accessor for the current auth token (read from sessionStorage). */
 export function getAuthToken(): string | null {
   return getToken();
 }
 
 export function setToken(token: string): void {
   if (getToken() !== token) clearProviderProofs();
-  tokenStore()?.setItem(JWT_STORAGE_KEY, token);
-}
-
-export function clearToken(): void {
-  clearProviderProofs();
-  tokenStore()?.removeItem(JWT_STORAGE_KEY);
-}
-
-function parseJWTExpiry(token: string): number | null {
-  try {
-    const payload = JSON.parse(atob(token.split('.')[1]));
-    return payload.exp ?? null;
-  } catch {
-    return null;
+  const store = tokenStore();
+  if (store) {
+    // A failed replacement must not leave a second account active in memory.
+    store.setItem(JWT_STORAGE_KEY, token);
+    pageToken = null;
+  } else {
+    pageToken = token;
   }
 }
 
-export function isAuthenticated(): boolean {
+export function clearToken(): void {
+  pageToken = null;
+  clearProviderProofs();
+  try { tokenStore()?.removeItem(JWT_STORAGE_KEY); } catch { /* Storage may be disabled. */ }
+}
+
+// UI hints only. Every access decision and token check belongs to the API.
+function sessionHints() {
   const token = getToken();
-  if (!token) return false;
-  const exp = parseJWTExpiry(token);
-  if (exp === null) return false;
-  // Consider expired if less than 60 seconds remaining
-  return exp > Date.now() / 1000 + 60;
+  if (!token) return null;
+  try {
+    const segment = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const bytes = Uint8Array.from(atob(segment), ch => ch.charCodeAt(0));
+    const payload = JSON.parse(new TextDecoder().decode(bytes));
+    if (typeof payload?.exp !== 'number' || !Number.isFinite(payload.exp) ||
+        payload.exp <= Date.now() / 1000 + 60) return null;
+    return payload;
+  } catch { return null; }
+}
+
+export function sessionProfile(): { id: string; email: string } | null {
+  const hints = sessionHints();
+  if (typeof hints?.user_id !== 'string' || typeof hints.email !== 'string') return null;
+  return { id: hints.user_id, email: hints.email };
+}
+
+export function isAuthenticated(): boolean {
+  return sessionHints() !== null;
 }
 
 const unconfirmedWrite = 'Could not confirm the save. Reload the secret and check its revision before trying again.';

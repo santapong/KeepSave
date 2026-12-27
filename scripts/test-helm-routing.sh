@@ -22,7 +22,20 @@ reject() {
 check_nginx() {
   docker run --rm --pull=never --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges --tmpfs /tmp:size=16m --pids-limit 32 \
-    --cpus 1 --memory 128m --memory-swap 128m "$@" --entrypoint nginx "$image" -t
+    --cpus 1 --memory 128m --memory-swap 128m "$@" --entrypoint /bin/sh "$image" -ec '
+      nginx -t
+      # Limit this isolated probe to one worker even on large build hosts.
+      sed -E "s/^worker_processes[[:space:]]+auto;/worker_processes 1;/" /etc/nginx/nginx.conf > /tmp/test.conf
+      nginx -c /tmp/test.conf
+      for path in /metrics /metrics/internal /api/v1/runner/enroll; do
+        result=$(wget -Y off -T 3 -S -O /dev/null "http://127.0.0.1:3000$path" 2>&1 || true)
+        if ! printf "%s" "$result" | grep -q "HTTP/1.[01] 404"; then
+          echo "Expected a local 404 for $path" >&2
+          exit 1
+        fi
+      done
+      nginx -s quit
+    '
 }
 helm lint "$chart"
 check_nginx --add-host api:127.0.0.1

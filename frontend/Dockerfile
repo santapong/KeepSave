@@ -20,9 +20,13 @@ FROM nginx/nginx-unprivileged:1.30.9-alpine-slim@sha256:68069c02fe0c6c463c156022
 # tag: nginx/nginx-unprivileged:1.30.9-alpine-slim
 USER 0
 RUN apk add --no-cache busybox=1.37.0-r35 busybox-binsh=1.37.0-r35 ssl_client=1.37.0-r35 zlib=1.4-r0
-USER 101
 COPY --from=build /app/dist /usr/share/nginx/html
 COPY --chmod=0644 nginx.conf /etc/nginx/conf.d/default.conf
 COPY --chmod=0644 nginx-backend.conf /etc/nginx/keepsave/backend.conf
+# An intermediate directory created by COPY can inherit the file mode. Set
+# search permission explicitly, then test the final image as the runtime user.
+RUN chmod 0755 /etc/nginx/keepsave
+USER 101
+RUN test -r /etc/nginx/keepsave/backend.conf && test -r /etc/nginx/conf.d/default.conf && test -r /usr/share/nginx/html/index.html
 EXPOSE 3000
 CMD ["nginx", "-g", "daemon off;"]

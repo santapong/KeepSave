@@ -7,16 +7,17 @@ import type { AuthResponse } from '../types';
 export function usePasswordAttempt() {
   const { key } = useLocation();
   const current = useRef<AbortController | null>(null);
-  const [pending, setPending] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
   useLayoutEffect(() => {
     const cancel = () => {
-      current.current?.abort();
+      if (!current.current) return;
+      current.current.abort();
       current.current = null;
+      setLoading(false);
     };
-    const hide = () => { cancel(); setPending(null); };
-    window.addEventListener('pagehide', hide);
+    window.addEventListener('pagehide', cancel);
     return () => {
-      window.removeEventListener('pagehide', hide);
+      window.removeEventListener('pagehide', cancel);
       cancel();
     };
   }, [key]);
@@ -29,7 +30,7 @@ export function usePasswordAttempt() {
     if (current.current) return;
     const attempt = new AbortController();
     current.current = attempt;
-    setPending(key);
+    setLoading(true);
     try {
       const session = await request(attempt.signal);
       if (!attempt.signal.aborted) accept(session);
@@ -38,9 +39,9 @@ export function usePasswordAttempt() {
     } finally {
       if (current.current === attempt) {
         current.current = null;
-        setPending(null);
+        setLoading(false);
       }
     }
   }
-  return { loading: pending === key, submit };
+  return { loading, submit };
 }
