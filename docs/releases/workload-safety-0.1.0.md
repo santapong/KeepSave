@@ -57,3 +57,11 @@ bash /path/to/KeepSave/scripts/test-workload-candidate.sh /path/to/extracted-can
 ```
 
 The default suite exercises all six workload scenarios. For the full run, build the synthetic Go peer as described in [the Rust verification guide](../../backend-rust/README.md#check-encryption-compatibility-before-value-reads), export its absolute path as `KEEPSAVE_GO_CRYPTO_REFERENCE`, and run the same command once with `KEEPSAVE_PARITY_TIMEZONE=Asia/Bangkok` and once with `KEEPSAVE_PARITY_TIMEZONE=UTC`. The test-only peer stays outside the release archive. The script installs the supplied Python wheel into a temporary directory without a registry lookup and checks the SDK version and entry points. Each invocation prints its private results directory. Keep reports local and inspect them before sharing.
+
+## Draft PR 119 · follow-up record
+
+The owner authorized corrections on `feat/workload-safety` only. The reference RC1 archive remains tied to `af6c708`. Later commits require their own evidence. The pull request stays in draft for owner review.
+
+This Type 2 change addresses CI reliability and the decorative black hole. The earlier CodeQL action failed on generated PR ranges in both languages, and the old Go analyzer logged internal errors. Keep every existing scan and restore analysis with compatible pinned tools. Check both successful analysis and refusal of incomplete reports. Run the public landing build separately from the application and widget builds.
+
+The visual treatment uses local assets and bounded animation. Preserve the static public build boundary, user motion preference, readable controls and a working form under rendering failures. Test keyboard operation, reduced motion, high density displays, partial initialization, page visibility, context loss and cleanup. Testers use synthetic data and an isolated browser. Release engineering verifies the final PR head and CI results. Security and engineering review, staging rollback, operator custody and recovery still belong to their human owners.

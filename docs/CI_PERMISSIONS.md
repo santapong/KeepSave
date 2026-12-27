@@ -17,9 +17,9 @@ publishing and the disabled signing scaffold have explicit extra permissions.
 |---|---|---|
 | Documentation and diagrams | `contents: read` | Python standard-library `check_docs.py`: document map, local links/fences, SVG structure and deterministic generator |
 | PostgreSQL contracts, backend lint/test/build, SDK tests | `contents: read` | Synthetic test databases, vet/race/shuffle/fuzz/coverage, binaries and local SDK contracts |
-| Frontend type/test/audit/build | `contents: read` | Pinned lockfile install, generated-type check, unit tests, high-level npm audit and app/widget build |
+| Frontend type/test/audit/build | `contents: read` | Pinned lockfile install, ESLint, generated-type check, unit tests, high-level npm audit, app/widget and isolated landing builds |
 | govulncheck | `contents: read` | Blocking reachable-vulnerability command and report artifact |
-| gosec and CodeQL | `contents: read`, `security-events: write` | SARIF/security publishing; gosec uses `-no-fail` and is not a clean-finding gate |
+| gosec and CodeQL | `contents: read`, `security-events: write` | SARIF/security publishing. gosec findings stay advisory. Package errors, analyzer panics and incomplete reports block CI. |
 | Docker build/Trivy/SBOM | `contents: read`, `security-events: write` | Local images, HIGH/CRITICAL Trivy gate with `ignore-unfixed: true`, security results and SBOM artifacts |
 | Cosign scaffold | `contents: read`, `packages: write`, `id-token: write` | **Disabled with `if: false`**; no signed/pushed-image/provenance claim |
 | Rust API compatibility | `contents: read` | Live HTTP comparisons on isolated Go and Rust fixtures using the optimized Rust binary |
@@ -35,6 +35,10 @@ DSN. Do not expose production secrets through test databases, artifacts, shell
 arguments or logs. Synthetic `MASTER_KEY`, `JWT_SECRET` or `DATABASE_URL` names
 in a test configuration are not production access. Real providers, SMTP, Transit,
 GitHub and native harness qualification use separately authorized exercises.
+
+## Analyzer reliability
+
+PR 119 updates the CodeQL analysis and SARIF steps together to [v4.39.7](https://github.com/github/codeql-action/releases/tag/v4.39.7), pinned by its commit. The previous action emitted invalid pull-request diff ranges for both languages. Keep both analyses enabled. Run gosec v2.31.0 from the backend module with the project Go toolchain. The [completion check](../scripts/check_gosec.py) inspects diagnostics, package errors, source statistics and SARIF counts without printing source snippets. Issue locations are relative to the checkout. Publish the two Trivy SARIF reports separately using the categories `trivy-backend` and `trivy-frontend`. The [image summary](../scripts/check_image_reports.py) lists advisory identifiers without disclosing matched snippets. The HIGH and CRITICAL gate remains enabled for both images.
 
 ## Repository review and protection
 
