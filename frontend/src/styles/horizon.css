@@ -1,0 +1,59 @@
+/* The track and crest use the same coordinate system as the 1536 × 1024
+   poster. Neither layer can intercept interaction with a form or button. */
+.ks-horizon-art, .ks-horizon-routes, .cz-blackhole-art {
+  pointer-events: none;
+  user-select: none;
+}
+.ks-horizon-art { overflow: hidden; }
+.ks-horizon-art > img, .ks-horizon-routes {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+.ks-horizon-art .ks-horizon-routes { color: #ffda96; }
+.ks-horizon-art .ks-art-fallback {
+  position: absolute;
+  left: 73%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(64%, 540px);
+}
+.ks-horizon-art .ks-art-fallback .cz-eh { width: 100%; }
+.ks-horizon-art.ks-auth-art > img { object-fit: contain; }
+.ks-horizon-art.ks-auth-art .ks-horizon-routes { opacity: .94; }
+[data-theme="light"] .ks-auth-art .ks-horizon-routes { filter: invert(1) sepia(.75); opacity: .8; }
+.cz-scene-controls, .cz-motion-toggle { pointer-events: auto; }
+.cz-motion-toggle:disabled { cursor: default; }
+.ks-register-horizon {
+  position: absolute;
+  height: 125%;
+  aspect-ratio: 3 / 2;
+  top: 50%;
+  left: 50%;
+  transform: translate(-73%, -49%);
+}
+.ks-register-horizon > img, .ks-register-horizon .ks-horizon-routes {
+  mask-image: radial-gradient(ellipse 36% 42% at 67% 49%, black 47%, transparent 92%);
+}
+.ks-register-horizon .ks-art-fallback { width: min(43%, 370px); }
+[data-theme="light"] .ks-register-horizon,
+[data-theme="light"] .cz-blackhole-art canvas { filter: invert(1) sepia(.55); }
+[data-theme="light"] .ks-register-horizon .ks-horizon-routes { filter: invert(1); }
+.ks-horizon-trace { filter: drop-shadow(0 0 7px #ffb43d); }
+/* A single light pass. The poster stays still with reduced motion and
+   without support for the motion query. No pointer or scroll subscriptions. */
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-motion="off"]) .ks-horizon-art:not(.ks-register-horizon) .ks-horizon-trace {
+    animation: ks-trace-orbit 4s cubic-bezier(.23,.45,.38,1) 1 both;
+  }
+}
+@keyframes ks-trace-orbit {
+  from { stroke-dashoffset: -3; opacity: .35; }
+  to { stroke-dashoffset: -69; opacity: 1; }
+}
+@media (forced-colors: active) {
+  .ks-horizon-art, .cz-blackhole-art { visibility: hidden; }
+}

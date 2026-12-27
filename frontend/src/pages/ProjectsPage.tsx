@@ -5,6 +5,7 @@ import type { Project } from '../types';
 import { useToast } from '@/hooks/useToast';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Page } from '../components/cosmic/primitives';
+import { HorizonArtwork } from '../components/cosmic/HorizonArtwork';
 import { ProjectMark } from '../components/ProjectMark';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '../components/ui/dialog';
 import { ArrowRight, ArrowUpRight, FolderClosed, LayoutGrid, List, Plus, Search, Upload, KeyRound, Cable, GitPullRequest, Trash2, ShieldCheck, X } from '@/components/icons';
@@ -150,7 +151,7 @@ export function ProjectsPage() {
   return (
     <Page>
       <header className="ks-project-hero">
-        <img className="ks-project-horizon" src="/images/gargantua-horizon.webp" alt="" fetchPriority="high" />
+        <HorizonArtwork surface="projects" />
         <div className="ks-project-hero-copy">
           <span className="ks-project-kicker"><ShieldCheck size={15} /> Encrypted workspace</span>
           <h1>Projects</h1>

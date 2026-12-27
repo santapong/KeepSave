@@ -113,6 +113,33 @@ describe('API Client requests', () => {
     expect(result.user.email).toBe('test@example.com');
   });
 
+  it.each(['register', 'login'] as const)('%s never redirects, replays or includes an earlier bearer token', async operation => {
+    const api = await import('./client');
+    const current = makeFakeJWT(3600);
+    setToken(current);
+    global.fetch = vi.fn().mockRejectedValue(new TypeError('redirect refused'));
+    await expect(api[operation]('test@example.invalid', 'form-input-only')).rejects.toThrow();
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledWith('/api/v1/auth/' + operation, expect.objectContaining({
+      method: 'POST', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    expect(api.getAuthToken()).toBe(current);
+  });
+
+  it.each(['login', 'register'] as const)('%s requires the contracted success status and a complete session', async operation => {
+    const api = await import('./client');
+    const status = operation === 'login' ? 200 : 201;
+    const session = { token: 'synthetic', user: { id: 'id', email: 'test@example.invalid' } };
+    for (const [code, payload] of [[202, session], [status, {}], [status, { user: session.user, token: ' ' }],
+      [status, { token: session.token, user: {} }], [status, null]]) {
+      global.fetch = vi.fn().mockResolvedValue({ ok: true, status: code, json: async () => payload });
+      await expect(api[operation]('test@example.invalid', 'input-only')).rejects.toThrow(/unexpected response|invalid session/i);
+    }
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status, json: async () => session });
+    await expect(api[operation]('test@example.invalid', 'input-only')).resolves.toEqual(session);
+  });
+
   it('listProjects sends auth header when token is set', async () => {
     setToken(makeFakeJWT(3600));
 

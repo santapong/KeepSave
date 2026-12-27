@@ -222,7 +222,8 @@ export async function request<T>(
   };
 
   const token = getToken();
-  if (token) {
+  const passwordExchange = path === '/auth/login' || path === '/auth/register';
+  if (token && !passwordExchange) {
     headers['Authorization'] = `Bearer ${token}`;
   }
 
@@ -232,7 +233,8 @@ export async function request<T>(
     response = await fetch(`${BASE_URL}${path}`, {
       ...options,
       headers,
-      ...(writingSecret ? { redirect: 'error', cache: 'no-store' } : {}),
+      ...(writingSecret || passwordExchange ? { redirect: 'error', cache: 'no-store' } : {}),
+      ...(passwordExchange ? { referrerPolicy: 'no-referrer' } : {}),
     });
   } catch (error) {
     if (writingSecret) throw new Error(unconfirmedWrite);
@@ -266,7 +268,7 @@ export async function request<T>(
     return undefined as T;
   }
 
-  if (response.status === 401 && !['/auth/login', '/auth/register'].includes(path)) {
+  if (response.status === 401 && !passwordExchange) {
     if (getToken() === token) invalidateBrowserSession();
     throw new Error('Session expired. Please log in again.');
   }
@@ -289,18 +291,26 @@ export async function request<T>(
 }
 
 // Auth
-export async function register(email: string, password: string): Promise<AuthResponse> {
-  return request<AuthResponse>('/auth/register', {
-    method: 'POST',
-    body: JSON.stringify({ email, password }),
-  });
+async function passwordSession(
+  path: '/auth/register' | '/auth/login', email: string, password: string, signal?: AbortSignal,
+): Promise<AuthResponse> {
+  const data = await request<AuthResponse>(path, {
+    method: 'POST', signal, body: JSON.stringify({ email, password }),
+  }, { expect: path === '/auth/login' ? 200 : 201 });
+  if (typeof data?.token !== 'string' || !data.token.trim() ||
+    typeof data.user?.id !== 'string' || !data.user.id.trim() ||
+    typeof data.user.email !== 'string' || !data.user.email.trim()) {
+    throw new Error('Invalid session response. Sign in again.');
+  }
+  return data;
 }
 
-export async function login(email: string, password: string): Promise<AuthResponse> {
-  return request<AuthResponse>('/auth/login', {
-    method: 'POST',
-    body: JSON.stringify({ email, password }),
-  });
+export function register(email: string, password: string, signal?: AbortSignal): Promise<AuthResponse> {
+  return passwordSession('/auth/register', email, password, signal);
+}
+
+export function login(email: string, password: string, signal?: AbortSignal): Promise<AuthResponse> {
+  return passwordSession('/auth/login', email, password, signal);
 }
 
 // Projects

@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowRight, ArrowUpRight, Bot, Check, ChevronDown, Code2, FolderClosed, GitBranch, History, KeyRound, LockKeyhole, Menu, MessageCircle, Server, ShieldCheck, Users, X } from '@/components/icons';
 import { Brand } from '../components/cosmic/Brand';
 import { EhMark } from '../components/cosmic/EhMark';
-import { EventHorizon } from '../components/cosmic/EventHorizon';
+import { HorizonArtwork } from '../components/cosmic/HorizonArtwork';
 import '../styles/landing.css';
 
 const REPO = 'https://github.com/santapong/KeepSave';
@@ -130,7 +130,6 @@ const FAQS = [
 
 export function LandingPage({ landingOnly = false }: { landingOnly?: boolean }) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [artFailed, setArtFailed] = useState(false);
   const header = useRef<HTMLElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const navItems = [{ href: '#use-cases', label: 'Use cases' }, { href: '#product', label: 'Our approach' }, { href: '#features', label: 'Features' }, { href: '#faq', label: 'FAQ' }];
@@ -158,7 +157,7 @@ export function LandingPage({ landingOnly = false }: { landingOnly?: boolean }) 
     </header>
     <main id="main" tabIndex={-1}>
       <section className="ks-hero" aria-labelledby="ks-hero-title">
-        <div className="ks-hero-art" aria-hidden="true">{artFailed ? <div className="ks-art-fallback"><EventHorizon size={540} /></div> : <img src="/images/gargantua-horizon.webp" width="1536" height="1024" fetchPriority="high" alt="" onError={() => setArtFailed(true)} />}</div>
+        <HorizonArtwork surface="landing" />
         <div className="ks-hero-inner ks-container">
           <div className="ks-hero-copy"><div className="ks-eyebrow"><span className="ks-live-dot" /> A CLEARER HOME FOR YOUR SECRETS</div><h1 id="ks-hero-title">Your secrets.<br /><span>In the right orbit.</span></h1><p className="ks-lead">One place for your application secrets.<br className="ks-desktop-break" /> Clear access for your team and tools.</p><div className="ks-actions"><a href="#use-cases" className="ks-button">Find your use case <ArrowDown size={16} /></a><a href={REPO} className="ks-text-link">Explore on GitHub <ArrowUpRight size={15} /></a></div><div className="ks-hero-proof"><span><LockKeyhole size={13} /> Encrypted at rest</span><span><Code2 size={14} /> Open source</span><span><Server size={13} /> Self-hostable</span></div></div>
           <span className="ks-art-caption"><span /> GARGANTUA STUDY / 01</span>

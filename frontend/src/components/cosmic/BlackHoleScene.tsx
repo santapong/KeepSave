@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMotion } from '../../hooks/useMotion';
-import { EventHorizon } from './EventHorizon';
+import { HorizonArtwork } from './HorizonArtwork';
 import { MotionToggle } from './MotionToggle';
 
 // Schwarzschild light paths are integrated once and sampled at disk-plane
@@ -91,113 +91,181 @@ void main() {
   gl_FragColor = vec4(color, alpha);
 }`;
 
-export function BlackHoleScene({ className = '' }: { className?: string }) {
-  const host = useRef<HTMLDivElement>(null);
-  const { paused } = useMotion();
-  const [failed, setFailed] = useState(false);
+// The host owns one disposable scene. Rendering is optional and must never
+// interfere with registration, including when setup fails halfway through.
+function attachScene(element: HTMLDivElement, onFailure: () => void) {
+  const resources: Array<() => void> = [];
+  let disposed = false;
+  let loading = false;
+  let visible = false;
+  let pageHidden = false;
+  let playing = false;
+  let update: ((size: DOMRect | null) => void) | undefined;
 
-  useEffect(() => {
-    const element = host.current;
-    if (!element || paused || failed || !window.IntersectionObserver || !window.ResizeObserver) return;
-    let disposed = false;
-    let visible = false;
-    let cleanupScene: (() => void) | undefined;
-    let updatePlayback: (() => void) | undefined;
-    let loading = false;
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    playing = false;
+    for (const release of resources.reverse()) {
+      try { release(); } catch { /* Continue releasing independent resources. */ }
+    }
+    resources.length = 0;
+    delete element.dataset.renderer;
+    delete element.dataset.playback;
+  }
 
-    async function initialize() {
-      if (loading || disposed) return;
-      loading = true;
-      try {
-        const [THREE, { animate }, geodesics] = await Promise.all([import('three'), import('animejs'), import('./schwarzschild')]);
-        if (disposed) return;
-        const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: false, powerPreference: 'low-power' });
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-        const lookup = new THREE.DataTexture(geodesics.getRayTable(), geodesics.RAY_TABLE_WIDTH, geodesics.RAY_TABLE_HEIGHT, THREE.RedFormat, THREE.FloatType);
-        lookup.minFilter = THREE.NearestFilter;
-        lookup.magFilter = THREE.NearestFilter;
-        lookup.generateMipmaps = false;
-        lookup.needsUpdate = true;
-        const scene = new THREE.Scene();
-        const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 2);
-        camera.position.z = 1;
-        const geometry = new THREE.PlaneGeometry(2, 2);
-        const material = new THREE.ShaderMaterial({
-          uniforms: { phase: { value: 0 }, aspect: { value: 1 }, rayTable: { value: lookup } },
-          vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
-          fragmentShader, transparent: true, depthTest: false, depthWrite: false,
-        });
-        scene.add(new THREE.Mesh(geometry, material));
-        const canvas = renderer.domElement;
-        canvas.setAttribute('aria-hidden', 'true');
-        element!.appendChild(canvas);
-        const state = { phase: 0 };
-        const render = () => {
+  function fail() {
+    if (disposed) return;
+    dispose();
+    onFailure();
+  }
+
+  function activeSize() {
+    if (disposed || !visible || pageHidden || document.hidden) return null;
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 ? rect : null;
+  }
+
+  async function initialize() {
+    loading = true;
+    try {
+      const [THREE, { animate }, geodesics] = await Promise.all([
+        import('three'), import('animejs'), import('./schwarzschild'),
+      ]);
+      // Visibility, user preferences or the route may change during the import.
+      if (!activeSize()) return;
+      const renderer = new THREE.WebGLRenderer({
+        alpha: true, antialias: false, powerPreference: 'low-power', preserveDrawingBuffer: false,
+      });
+      resources.push(() => renderer.forceContextLoss(), () => renderer.dispose());
+      const canvas = renderer.domElement;
+      const lost = (event: Event) => { event.preventDefault(); fail(); };
+      canvas.addEventListener('webglcontextlost', lost);
+      resources.push(() => canvas.removeEventListener('webglcontextlost', lost));
+      canvas.setAttribute('aria-hidden', 'true');
+      renderer.setPixelRatio(1);
+      // Shader compilation can otherwise fail silently and hide the poster.
+      if (renderer.debug) renderer.debug.onShaderError = () => { throw new Error('Scene unavailable'); };
+      const lookup = new THREE.DataTexture(geodesics.getRayTable(), geodesics.RAY_TABLE_WIDTH,
+        geodesics.RAY_TABLE_HEIGHT, THREE.RedFormat, THREE.FloatType);
+      resources.push(() => lookup.dispose());
+      lookup.minFilter = THREE.NearestFilter;
+      lookup.magFilter = THREE.NearestFilter;
+      lookup.generateMipmaps = false;
+      lookup.needsUpdate = true;
+      const scene = new THREE.Scene();
+      const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 2);
+      camera.position.z = 1;
+      const geometry = new THREE.PlaneGeometry(2, 2);
+      resources.push(() => geometry.dispose());
+      const material = new THREE.ShaderMaterial({
+        uniforms: { phase: { value: 0 }, aspect: { value: 1 }, rayTable: { value: lookup } },
+        vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
+        fragmentShader, transparent: true, depthTest: false, depthWrite: false,
+      });
+      resources.push(() => material.dispose());
+      scene.add(new THREE.Mesh(geometry, material));
+      const state = { phase: 0 };
+      const render = () => {
+        if (disposed || !playing || !visible || pageHidden || document.hidden) return;
+        try {
           material.uniforms.phase.value = state.phase;
           renderer.render(scene, camera);
-        };
-        // Anime.js owns the only frame loop. No React updates on frames.
-        const animation = animate(state, {
-          phase: Math.PI * 2, duration: 120000, ease: 'linear', loop: true,
-          frameRate: 30, autoplay: false, onUpdate: render,
-        });
-        updatePlayback = () => {
-          const active = visible && !document.hidden;
-          if (active) animation.resume(); else animation.pause();
-          element!.dataset.playback = active ? 'playing' : 'paused';
-        };
-        const resize = () => {
-          const { width, height } = element!.getBoundingClientRect();
-          if (!width || !height) return;
-          // Bound the drawing buffer even on a very wide/retina display.
-          const scale = Math.min(1, 900 / width, 700 / height);
-          renderer.setSize(Math.round(width * scale), Math.round(height * scale), false);
-          material.uniforms.aspect.value = width / height;
-          if (visible && !document.hidden) render();
-        };
-        const resizeObserver = new ResizeObserver(resize);
-        resizeObserver.observe(element!);
-        const lost = (event: Event) => { event.preventDefault(); animation.pause(); setFailed(true); };
-        canvas.addEventListener('webglcontextlost', lost);
-        cleanupScene = () => {
-          animation.revert();
-          resizeObserver.disconnect();
-          canvas.removeEventListener('webglcontextlost', lost);
-          lookup.dispose(); geometry.dispose(); material.dispose(); renderer.dispose(); renderer.forceContextLoss();
-          canvas.remove();
-          delete element!.dataset.renderer;
-          delete element!.dataset.playback;
-        };
-        resize();
-        element!.dataset.renderer = 'webgl';
-        updatePlayback();
-      } catch {
-        cleanupScene?.();
-        cleanupScene = undefined;
-        if (!disposed) setFailed(true);
-      }
-    }
+        } catch { fail(); }
+      };
+      // Anime.js owns the only frame loop. No React updates on frames.
+      const animation = animate(state, {
+        phase: Math.PI * 2, duration: 120000, ease: 'linear', loop: true,
+        frameRate: 30, autoplay: false, onUpdate: render,
+      });
+      resources.push(() => animation.revert());
+      update = size => {
+        if (!size) {
+          playing = false;
+          animation.pause();
+          element.dataset.playback = 'paused';
+          return;
+        }
+        const { width, height } = size;
+        // Apply DPR once, before capping the physical buffer on both axes.
+        const scale = Math.min(window.devicePixelRatio || 1, 1.5, 900 / width, 700 / height);
+        renderer.setSize(Math.max(1, Math.floor(width * scale)), Math.max(1, Math.floor(height * scale)), false);
+        material.uniforms.aspect.value = width / height;
+        playing = true;
+        render();
+        if (disposed) return;
+        if (!canvas.parentNode) {
+          element.appendChild(canvas);
+          resources.push(() => canvas.remove());
+        }
+        element.dataset.renderer = 'webgl';
+        element.dataset.playback = 'playing';
+        animation.resume();
+      };
+      update(activeSize());
+    } catch { fail(); }
+    finally { loading = false; }
+  }
 
-    const observer = new IntersectionObserver(([entry]) => {
-      visible = entry.isIntersecting && entry.boundingClientRect.width > 0;
-      if (visible) void initialize();
-      updatePlayback?.();
-    }, { threshold: .05 });
-    observer.observe(element);
-    const visibility = () => updatePlayback?.();
-    document.addEventListener('visibilitychange', visibility);
-    return () => {
-      disposed = true;
-      observer.disconnect();
-      document.removeEventListener('visibilitychange', visibility);
-      cleanupScene?.();
-    };
-  }, [paused, failed]);
+  function refresh() {
+    if (disposed) return;
+    try {
+      const size = activeSize();
+      if (update) update(size);
+      else if (size && !loading) void initialize();
+    } catch { fail(); }
+  }
+
+  try {
+    const intersection = new IntersectionObserver(([entry]) => {
+      visible = !!entry?.isIntersecting;
+      refresh();
+    });
+    resources.push(() => intersection.disconnect());
+    intersection.observe(element);
+    const resize = new ResizeObserver(refresh);
+    resources.push(() => resize.disconnect());
+    resize.observe(element);
+    const hide = () => { pageHidden = true; refresh(); };
+    const show = () => { pageHidden = false; refresh(); };
+    window.addEventListener('pagehide', hide);
+    window.addEventListener('pageshow', show);
+    document.addEventListener('visibilitychange', refresh);
+    resources.push(
+      () => document.removeEventListener('visibilitychange', refresh),
+      () => window.removeEventListener('pageshow', show),
+      () => window.removeEventListener('pagehide', hide),
+    );
+  } catch { fail(); }
+  return dispose;
+}
+
+export function BlackHoleScene({ className = '' }: { className?: string }) {
+  const host = useRef<HTMLDivElement>(null);
+  const { paused, reduced, toggle } = useMotion();
+  // Opt in per visit. An existing preference for motion never auto-starts WebGL.
+  const [requested, setRequested] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const supported = typeof IntersectionObserver === 'function' && typeof ResizeObserver === 'function';
+
+  useEffect(() => {
+    if (!host.current || !supported || !requested || paused || failed) return;
+    return attachScene(host.current, () => setFailed(true));
+  }, [requested, paused, failed, supported]);
+
+  function changePlayback() {
+    if (reduced) return;
+    if (paused || requested) toggle();
+    setRequested(paused || !requested);
+  }
 
   return <div className={`cz-blackhole-scene ${className}`}>
     <div ref={host} className="cz-blackhole-art" aria-hidden="true">
-      <div className="cz-blackhole-fallback"><EventHorizon size={540} /></div>
+      <div className="cz-blackhole-fallback"><HorizonArtwork surface="register" /></div>
     </div>
-    <div className="cz-scene-controls">{failed ? <span>Still view · WebGL unavailable</span> : <MotionToggle />}</div>
+    <div className="cz-scene-controls">
+      {failed || !supported ? <span role="status">Still view · WebGL unavailable</span>
+        : <MotionToggle requested={requested} paused={paused} reduced={reduced} onToggle={changePlayback} />}
+    </div>
   </div>;
 }
