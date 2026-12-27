@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogTitle, DialogDescription } from './ui/dial
 import type { User } from '../types';
 import '../styles/workspace.css';
 
-interface LayoutProps { user: User | null; onLogout: () => void; children: ReactNode }
+interface LayoutProps { user: Pick<User, 'id' | 'email'> | null; onLogout: () => void; children: ReactNode }
 const labels: Record<string, string> = {
   '': 'Projects', organizations: 'Organizations', templates: 'Templates', 'mcp-hub': 'MCP Hub',
   'oauth-clients': 'OAuth Clients', applications: 'Applications', admin: 'Administration', help: 'Documentation',

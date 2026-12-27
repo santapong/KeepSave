@@ -4,7 +4,7 @@ Part of the [system documentation](README.md). Source reconciled October 4, 2026
 
 ## Runtime pins and topology
 
-CI/container builds pin Go **1.27.1** and Node **24.21.0**; the Go module minimum is
+CI/container builds pin Go **1.27.5** and Node **24.21.0**; the Go module minimum is
 1.26.0. Exact base image pins are in the Dockerfiles. The API runtime is distroless
 nonroot, with explicit worker/operator/recovery/harness commands alongside the
 server entrypoint. The frontend runs nginx-unprivileged. Current image/scan

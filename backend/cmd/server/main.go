@@ -7,12 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/santapong/KeepSave/backend/internal/api"
 	"github.com/santapong/KeepSave/backend/internal/auth"
@@ -43,6 +47,12 @@ func main() {
 	cfg, err := config.Load()
 	if err != nil {
 		logger.Error("failed to load config", map[string]interface{}{"error": err.Error()})
+		os.Exit(1)
+	}
+
+	tlsEnabled, redirect, err := nativeTLS(cfg)
+	if err != nil {
+		logger.Error("invalid native TLS configuration", map[string]interface{}{"error": err.Error()})
 		os.Exit(1)
 	}
 
@@ -78,6 +88,7 @@ func main() {
 		os.Exit(1)
 	}
 	cryptoSvc, err := crypto.NewService(masterKey)
+	crypto.SecureZero(masterKey)
 	if err != nil {
 		logger.Error("failed to create crypto service", map[string]interface{}{"error": err.Error()})
 		os.Exit(1)
@@ -305,7 +316,6 @@ func main() {
 	// rows whose tokens have expired. Exits on shutdown.
 	go startTokenDenylistMaintainer(bgCtx, logger, tokenDenylist)
 
-	tlsEnabled := cfg.TLSCertFile != "" && cfg.TLSKeyFile != ""
 	logger.Info("starting server", map[string]interface{}{
 		"version":  version.Version,
 		"port":     cfg.Port,
@@ -326,15 +336,20 @@ func main() {
 	}
 	if tlsEnabled {
 		srv.TLSConfig = buildTLSConfig(cfg.TLSCipherSuites)
-		if cfg.TLSRedirect {
-			go startHTTPRedirect(bgCtx, logger)
-		}
 	}
 
 	// Run the listener in a goroutine so the main goroutine can wait on a
 	// shutdown signal. http.ErrServerClosed is the expected return after
 	// srv.Shutdown; anything else is a startup failure.
-	serverErr := make(chan error, 2)
+	serverErr := make(chan error, 3)
+	var redirectServer *http.Server
+	if redirect != nil {
+		redirectServer, err = startHTTPRedirect(":80", redirect, serverErr)
+		if err != nil {
+			logger.Error("cannot start the configured HTTP redirect listener", nil)
+			os.Exit(1)
+		}
+	}
 	runnerServer, e := runnerListener(cfg.Platform, dependencies.ToolPlatformHandler)
 	if e != nil {
 		logger.Error("runner listener configuration invalid", nil)
@@ -376,6 +391,11 @@ func main() {
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), shutdownGracePeriod)
 		defer shutdownCancel()
 		closeRunner(shutdownCtx, runnerServer)
+		if redirectServer != nil {
+			if err := redirectServer.Shutdown(shutdownCtx); err != nil {
+				logger.Error("redirect shutdown failed", nil)
+			}
+		}
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			logger.Error("graceful shutdown failed", map[string]interface{}{"error": err.Error()})
 			os.Exit(1)
@@ -452,31 +472,79 @@ func buildTLSConfig(cipherList string) *tls.Config {
 	return cfg
 }
 
-// startHTTPRedirect serves a plain-HTTP listener on :80 that 301-redirects
-// every request to https://<host><path>. The listener honors ctx so a
-// SIGTERM tears it down together with the main server - per audit Phase 2
-// recheck NEW-2 (consistency with the pruner-goroutine pattern).
-func startHTTPRedirect(ctx context.Context, logger *logging.Logger) {
-	srv := &http.Server{
-		Addr: ":80",
-		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			target := "https://" + r.Host + r.URL.RequestURI()
-			http.Redirect(w, r, target, http.StatusMovedPermanently)
-		}),
-		ReadHeaderTimeout: 5 * time.Second,
+// Validate before opening the database. With an external TLS terminator
+// both files are absent and the native redirect stays disabled.
+func nativeTLS(cfg *config.Config) (bool, http.Handler, error) {
+	cert, key := cfg.TLSCertFile != "", cfg.TLSKeyFile != ""
+	if cert != key || (cfg.TLSRedirect && !cert) {
+		return false, nil, errors.New("native TLS requires both TLS_CERT_FILE and TLS_KEY_FILE")
 	}
-	done := make(chan struct{})
-	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("http redirect listener exited", map[string]interface{}{"error": err.Error()})
+	if !cfg.TLSRedirect {
+		return cert, nil, nil
+	}
+	handler, err := nativeRedirectHandler(cfg.Platform.ApplicationOrigin)
+	if err != nil {
+		return false, nil, errors.New("TLS_REDIRECT requires a canonical HTTPS KEEPSAVE_APPLICATION_ORIGIN")
+	}
+	return true, handler, nil
+}
+
+// Only the configured HTTPS origin selects the destination. The plaintext
+// listener serves port 80 and accepts origin-form requests for that host.
+func nativeRedirectHandler(origin string) (http.Handler, error) {
+	base, err := url.Parse(origin)
+	if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil ||
+		base.Path != "" || base.Opaque != "" || strings.ContainsAny(origin, "?#\\") || strings.HasSuffix(base.Host, ":") {
+		return nil, errors.New("invalid HTTPS application origin")
+	}
+	host := base.Host
+	if port := base.Port(); port != "" {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return nil, errors.New("invalid HTTPS application port")
 		}
-		close(done)
+		host = strings.TrimSuffix(host, ":"+port)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Check the decoded path. Reject ambiguous separators even when
+		// encoded, while preserving normal escapes in the resulting URL.
+		rest, rooted := strings.CutPrefix(r.URL.Path, "/")
+		if (!strings.EqualFold(r.Host, host) && !strings.EqualFold(r.Host, host+":80")) ||
+			r.URL.IsAbs() || r.URL.Host != "" || !rooted || strings.HasPrefix(rest, "/") ||
+			strings.Contains(rest, "\\") || strings.IndexFunc(rest, unicode.IsControl) >= 0 {
+			http.Error(w, "invalid redirect request", http.StatusBadRequest)
+			return
+		}
+		target := *base
+		target.Path, target.RawPath = r.URL.Path, r.URL.RawPath
+		target.RawQuery, target.ForceQuery = r.URL.RawQuery, r.URL.ForceQuery
+		// Return only the redirect status and location, with no URL in the body.
+		w.Header().Set("Location", target.String())
+		w.WriteHeader(http.StatusMovedPermanently)
+	}), nil
+}
+
+// Bind synchronously so a configured redirect cannot silently disappear
+// while the main application advertises readiness.
+func startHTTPRedirect(address string, redirect http.Handler, serverErr chan<- error) (*http.Server, error) {
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	srv := &http.Server{
+		Addr:              address,
+		Handler:           redirect,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+		IdleTimeout:       30 * time.Second,
+	}
+	go func() {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serverErr <- err
+		}
 	}()
-	<-ctx.Done()
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_ = srv.Shutdown(shutdownCtx)
-	<-done
+	return srv, nil
 }
 
 // startAuditLogPruner deletes audit_log rows older than retentionDays on

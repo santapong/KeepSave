@@ -113,6 +113,33 @@ describe('API Client requests', () => {
     expect(result.user.email).toBe('test@example.com');
   });
 
+  it.each(['register', 'login'] as const)('%s never redirects, replays or includes an earlier bearer token', async operation => {
+    const api = await import('./client');
+    const current = makeFakeJWT(3600);
+    setToken(current);
+    global.fetch = vi.fn().mockRejectedValue(new TypeError('redirect refused'));
+    await expect(api[operation]('test@example.invalid', 'form-input-only')).rejects.toThrow();
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledWith('/api/v1/auth/' + operation, expect.objectContaining({
+      method: 'POST', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
+      headers: { 'Content-Type': 'application/json' },
+    }));
+    expect(api.getAuthToken()).toBe(current);
+  });
+
+  it.each(['login', 'register'] as const)('%s requires the contracted success status and a complete session', async operation => {
+    const api = await import('./client');
+    const status = operation === 'login' ? 200 : 201;
+    const session = { token: 'synthetic', user: { id: 'id', email: 'test@example.invalid' } };
+    for (const [code, payload] of [[202, session], [status, {}], [status, { user: session.user, token: ' ' }],
+      [status, { token: session.token, user: {} }], [status, null]]) {
+      global.fetch = vi.fn().mockResolvedValue({ ok: true, status: code, json: async () => payload });
+      await expect(api[operation]('test@example.invalid', 'input-only')).rejects.toThrow(/unexpected response|invalid session/i);
+    }
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status, json: async () => session });
+    await expect(api[operation]('test@example.invalid', 'input-only')).resolves.toEqual(session);
+  });
+
   it('listProjects sends auth header when token is set', async () => {
     setToken(makeFakeJWT(3600));
 
@@ -176,6 +203,83 @@ describe('API Client requests', () => {
 });
 
 
+describe('audited secret writes', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    localStorage.clear();
+    setToken(makeFakeJWT(3600));
+  });
+
+  it('sends the observed revision once and refuses to retry a conflict', async () => {
+    const { updateSecret } = await import('./client');
+    global.fetch = vi.fn().mockResolvedValue({ status: 409, ok: false });
+    await expect(updateSecret('project', 'secret', 'fixture', 3)).rejects.toThrow('latest revision');
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledWith('/api/v1/projects/project/secrets/secret', expect.objectContaining({
+      method: 'PUT', redirect: 'error', cache: 'no-store',
+      body: JSON.stringify({ value: 'fixture', expected_revision: 3 }),
+    }));
+    await expect(updateSecret('project', 'secret', 'fixture', Number.NaN)).rejects.toThrow(RangeError);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a lost create response unconfirmed and never redirects or replays', async () => {
+    const { createSecret } = await import('./client');
+    global.fetch = vi.fn().mockRejectedValue(new TypeError('connection closed'));
+    await expect(createSecret('project', 'KEY', 'fixture', 'alpha')).rejects.toThrow('Could not confirm');
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledWith('/api/v1/projects/project/secrets', expect.objectContaining({
+      method: 'POST', redirect: 'error', cache: 'no-store',
+    }));
+  });
+
+  it('recognizes a committed creation and accepts the legacy revision-less update', async () => {
+    const { createSecret, updateSecret } = await import('./client');
+    global.fetch = vi.fn()
+      .mockResolvedValueOnce({ status: 201, ok: true, json: async () => ({ secret: { id: 's', revision: 1 } }) })
+      .mockResolvedValueOnce({ status: 200, ok: true, json: async () => ({ secret: { id: 's', revision: 2 } }) });
+    expect((await createSecret('p', 'NAME', 'fixture', 'alpha')).revision).toBe(1);
+    expect((await updateSecret('p', 's', 'changed')).revision).toBe(2);
+    expect(global.fetch).toHaveBeenLastCalledWith('/api/v1/projects/p/secrets/s', expect.objectContaining({
+      method: 'PUT', body: JSON.stringify({ value: 'changed' }),
+    }));
+  });
+});
+
+describe('audited secret reads', () => {
+  beforeEach(() => {
+    sessionStorage.clear();
+    localStorage.clear();
+    setToken(makeFakeJWT(3600));
+  });
+
+  it('keeps ordered batch names in JSON and sends only requested fields once', async () => {
+    const { readSecretBatch } = await import('./client');
+    const result = { secrets: [], missing_keys: ['B', 'A'] };
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => result });
+    const keys = ['B', 'A', 'B'];
+    expect(await readSecretBatch('project', { environment: 'uat', keys, ignored: 1 })).toEqual(result);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledWith('/api/v1/projects/project/secrets/batch', expect.objectContaining({
+      method: 'POST', cache: 'no-store', redirect: 'error',
+      body: JSON.stringify({ environment: 'uat', keys }),
+    }));
+  });
+
+  it('fetches only the requested historical revision and rejects ambiguous numbers', async () => {
+    const { readSecretVersion } = await import('./client');
+    const record = { revision: 2, deleted: false, environment: 'alpha' };
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => record });
+    for (const revision of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(readSecretVersion('project', 'secret', revision)).rejects.toThrow(RangeError);
+    }
+    expect(await readSecretVersion('project', 'secret', 2)).toEqual(record);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledWith('/api/v1/projects/project/secrets/secret/versions/2',
+      expect.objectContaining({ method: 'GET', cache: 'no-store', redirect: 'error' }));
+  });
+});
+
 describe('server session controls', () => {
   beforeEach(() => { localStorage.clear(); sessionStorage.clear(); vi.restoreAllMocks(); });
   it('retains identity and provider proofs when logout is unavailable', async () => {
@@ -231,4 +335,65 @@ it('refuses a successful response belonging to a previous account', async () => 
  const body = vi.fn().mockResolvedValue({ projects: [{ id: 'former-account-project' }] });
  finish({ status: 200, ok: true, json: body });
  await expect(oldRequest).rejects.toThrow('Your account changed'); expect(body).not.toHaveBeenCalled(); expect(getAuthToken()).toBe(fresh);
+});
+
+it('requires a committed 204 before confirming a session revoke or method removal', async () => {
+  const { revokeAccountSession } = await import('./client');
+  const { removeAccountMethod } = await import('./identityPlatform');
+  setToken(makeFakeJWT(3600));
+  for (const action of [() => revokeAccountSession('session'), () => removeAccountMethod('github')]) {
+    global.fetch = vi.fn()
+      .mockResolvedValueOnce(new Response('{"queued":true}', { status: 202 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await expect(action()).rejects.toThrow('could not be confirmed');
+    await expect(action()).resolves.toBeUndefined();
+    expect(global.fetch).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({
+      method: 'DELETE', cache: 'no-store', redirect: 'error',
+    }));
+  }
+});
+
+describe('API key mutation contracts', () => {
+  it('requires a confirmed 201 and a confirmed 204, never an intermediate success', async () => {
+    const { createAPIKey, deleteAPIKey } = await import('./client');
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 202, json: async () => ({}) });
+    await expect(createAPIKey('importer', 'project', ['read:IMPORT_*'], 'alpha')).rejects.toThrow(/could not confirm/i);
+    await expect(deleteAPIKey('key')).rejects.toThrow(/could not confirm/i);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps all-environment UI markers out of the grant body', async () => {
+    const { createAPIKey } = await import('./client');
+    const expires_at = '2027-01-01T00:00:00Z';
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 201, json: async () => ({}) });
+    await createAPIKey('importer', 'project', ['read:IMPORT_*'], undefined, expires_at);
+    expect(global.fetch).toHaveBeenCalledWith('/api/v1/api-keys', expect.objectContaining({
+      method: 'POST', redirect: 'error', cache: 'no-store',
+      body: JSON.stringify({ name: 'importer', project_id: 'project', scopes: ['read:IMPORT_*'], expires_at }),
+    }));
+  });
+});
+
+describe('sensitive project actions', () => {
+  it('guards deletion with the displayed revision and refuses stale or ambiguous outcomes', async () => {
+    const { deleteSecret } = await import('./client');
+    global.fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 409 })
+      .mockResolvedValueOnce({ ok: true, status: 202 });
+    await expect(deleteSecret('p', 's', 7)).rejects.toThrow(/changed/);
+    expect(global.fetch).toHaveBeenCalledWith('/api/v1/projects/p/secrets/s?expected_revision=7',
+      expect.objectContaining({ method: 'DELETE', cache: 'no-store', redirect: 'error' }));
+    await expect(deleteSecret('p', 's', 7)).rejects.toThrow(/confirm deletion/);
+    await expect(deleteSecret('p', 's', 0)).rejects.toThrow(/Invalid secret revision/);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses redirects and caching for an explicit export', async () => {
+    const { exportEnv } = await import('./client');
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ content: 'TEST_ONLY=example' }) });
+    const controller = new AbortController();
+    await exportEnv('p', 'alpha', controller.signal);
+    expect(global.fetch).toHaveBeenCalledWith('/api/v1/projects/p/env-export?environment=alpha',
+      expect.objectContaining({ cache: 'no-store', redirect: 'error', signal: controller.signal }));
+  });
 });

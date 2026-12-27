@@ -142,6 +142,12 @@ runner routes. Reference restrictions are read-only filesystem, no IP network,
 64-MiB scratch, one CPU, 256-MiB memory and 32 processes. The current local host
 lacks CPU delegation and preflight refuses it; actual isolation is **unqualified**.
 
+## Rust write candidate
+
+The [local Rust API](../backend-rust/README.md#secret-creation-and-updates) shares PostgreSQL and Go's key hierarchy. Go owns the schema, credential issuance and rotation. A loopback Axum server admits the presented session or write key, acquires the project authority locks, and rechecks scope and the current revision. Its dedicated mutation login can obtain the active wrapped project key and append restricted events. The process unwraps the data key and seals the new value using a fresh nonce. Only ciphertext and metadata enter the storage function.
+
+The function validates the active key, previous revision and matching audit and job identifiers in the same transaction. It updates both the live compatibility row and the immutable revision journal. PostgreSQL checks their agreement before commit. An interrupted response can leave a committed write. Reconcile by reading the latest revision before resubmitting. See [ADR-0030](adr/0030-incremental-rust-backend.md) for scope and rollback.
+
 ## Deployment and release gates
 
 `keepsave.draveniq.dev` remains the static landing. The intended full application

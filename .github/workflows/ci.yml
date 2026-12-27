@@ -46,7 +46,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-go@3041bf56c941b39c61721a86cd11f3bb1338122a # v5.2.0
         with:
-          go-version: '1.27.1'
+          go-version: '1.27.5'
       - name: Run go vet
         working-directory: ./backend
         run: go vet ./...
@@ -68,7 +68,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-go@3041bf56c941b39c61721a86cd11f3bb1338122a # v5.2.0
         with:
-          go-version: '1.27.1'
+          go-version: '1.27.5'
       - name: Run tests
         working-directory: ./backend
         # -shuffle=on surfaces test-order dependencies (FLAKY.md §8).
@@ -114,7 +114,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-go@3041bf56c941b39c61721a86cd11f3bb1338122a # v5.2.0
         with:
-          go-version: '1.27.1'
+          go-version: '1.27.5'
       - name: Build binary
         working-directory: ./backend
         run: |
@@ -132,7 +132,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-go@3041bf56c941b39c61721a86cd11f3bb1338122a # v5.2.0
         with:
-          go-version: '1.27.1'
+          go-version: '1.27.5'
       - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
         with:
           node-version: '24.21.0'
@@ -164,6 +164,9 @@ jobs:
       - name: Install dependencies
         working-directory: ./frontend
         run: npm ci
+      - name: Lint frontend sources
+        working-directory: ./frontend
+        run: npm run lint
       - name: TypeScript type check
         working-directory: ./frontend
         run: npx tsc --noEmit
@@ -227,6 +230,9 @@ jobs:
       - name: Build production bundle
         working-directory: ./frontend
         run: npm run build:all
+      - name: Verify the isolated public landing package
+        working-directory: ./frontend
+        run: npm run build:landing
 
   security-scan:
     name: Security Scan (govulncheck)
@@ -237,7 +243,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: actions/setup-go@3041bf56c941b39c61721a86cd11f3bb1338122a # v5.2.0
         with:
-          go-version: '1.27.1'
+          go-version: '1.27.5'
       - name: Run govulncheck (blocking)
         working-directory: ./backend
         run: |
@@ -264,18 +270,25 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Run gosec
-        uses: securego/gosec@d4617f51baf75f4f809066386a4f9d27b3ac3e46 # v2.21.4
+      - uses: actions/setup-go@3041bf56c941b39c61721a86cd11f3bb1338122a # v5.2.0
         with:
-          # Scan the Go backend; emit SARIF but do not fail the action on findings
-          # there (-no-fail) — the SARIF upload + Security tab is the signal. Flip
-          # to a blocking gate by removing `-no-fail` once the baseline is clean.
-          args: '-no-fail -fmt sarif -out gosec.sarif ./backend/...'
+          go-version: '1.27.5'
+          cache-dependency-path: backend/go.sum
+      - name: Analyze the Go module and verify scanner completion
+        working-directory: ./backend
+        run: |
+          set -euo pipefail
+          python3 -B ../scripts/test_check_gosec.py
+          go install github.com/securego/gosec/v2/cmd/gosec@v2.31.0
+          # Preserve advisory findings, but never accept a partial scan.
+          "$(go env GOPATH)/bin/gosec" -no-fail -fmt=sarif -out="$RUNNER_TEMP/gosec.sarif" \
+            -stdout -verbose=json ./... > "$RUNNER_TEMP/gosec.json" 2> "$RUNNER_TEMP/gosec.log"
+          python3 ../scripts/check_gosec.py "$RUNNER_TEMP/gosec.json" "$RUNNER_TEMP/gosec.log" "$RUNNER_TEMP/gosec.sarif"
+      # Only the successfully validated and normalized report may be published.
       - name: Upload gosec SARIF
-        if: always()
-        uses: github/codeql-action/upload-sarif@f09c1c0a94de965c15400f5634aa42fac8fb8f88 # v3.27.5
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          sarif_file: gosec.sarif
+          sarif_file: ${{ runner.temp }}/gosec.sarif
           category: gosec
 
   codeql:
@@ -297,14 +310,14 @@ jobs:
       - uses: actions/setup-go@3041bf56c941b39c61721a86cd11f3bb1338122a # v5.2.0
         if: matrix.language == 'go'
         with:
-          go-version: '1.27.1'
+          go-version: '1.27.5'
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@f09c1c0a94de965c15400f5634aa42fac8fb8f88 # v3.27.5
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@f09c1c0a94de965c15400f5634aa42fac8fb8f88 # v3.27.5
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:${{ matrix.language }}"
 
@@ -326,10 +339,26 @@ jobs:
         id: build-frontend
         run: docker build -t keepsave-frontend:${{ github.sha }} ./frontend
 
-      # Pin the installer and its source; verify published archive checksums
-      # on every run instead of restoring an unchecked binary cache.
+      - name: Verify unprivileged runtimes and NGINX configuration
+        run: |
+          test "$(docker image inspect --format '{{.Config.User}}' keepsave-backend:${{ github.sha }})" = '65532:65532'
+          test "$(docker image inspect --format '{{.Config.User}}' keepsave-frontend:${{ github.sha }})" = '101'
+          # Offline template and NGINX tests with a digest-verified Helm CLI.
+          tools=$(mktemp -d "$RUNNER_TEMP/keepsave-helm.XXXXXXXX")
+          curl --fail --silent --show-error --proto '=https' --max-time 90 --retry 2 \
+            https://get.helm.sh/helm-v3.22.2-linux-amd64.tar.gz -o "$tools/helm.tar.gz"
+          echo "ceb5ab7ba9f8e973a79c23fe68b5932dbf4f943cb2de0679aaf54e68794a9ffd  $tools/helm.tar.gz" | sha256sum -c -
+          tar -xzf "$tools/helm.tar.gz" -C "$tools" linux-amd64/helm
+          PATH="$tools/linux-amd64:$PATH" bash scripts/test-helm-routing.sh keepsave-frontend:${{ github.sha }}
+
+      - name: Allocate fresh image reports
+        id: reports
+        if: ${{ !cancelled() && steps.build-backend.outcome == 'success' }}
+        run: echo "dir=$(mktemp -d "$RUNNER_TEMP/keepsave-trivy.XXXXXXXX")" >> "$GITHUB_OUTPUT"
+      # Verify archive checksums on every run instead of restoring an unchecked binary cache.
       - name: Install pinned Trivy
         id: install-trivy
+        if: ${{ !cancelled() && steps.reports.outcome == 'success' }}
         uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
         with:
           version: v0.74.0
@@ -337,13 +366,14 @@ jobs:
 
       # --- Container image vulnerability scan (INF-2): fail on HIGH/CRITICAL ---
       - name: Trivy scan (backend)
+        if: ${{ !cancelled() && steps.build-backend.outcome == 'success' && steps.install-trivy.outcome == 'success' }}
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
         with:
           image-ref: keepsave-backend:${{ github.sha }}
           version: v0.74.0
           skip-setup-trivy: 'true'
           format: sarif
-          output: trivy-backend.sarif
+          output: ${{ steps.reports.outputs.dir }}/trivy-backend.sarif
           severity: HIGH,CRITICAL
           exit-code: '1'
           ignore-unfixed: true
@@ -356,16 +386,57 @@ jobs:
           version: v0.74.0
           skip-setup-trivy: 'true'
           format: sarif
-          output: trivy-frontend.sarif
+          output: ${{ steps.reports.outputs.dir }}/trivy-frontend.sarif
           severity: HIGH,CRITICAL
           exit-code: '1'
           ignore-unfixed: true
-      - name: Upload Trivy SARIF
-        if: always()
-        uses: github/codeql-action/upload-sarif@f09c1c0a94de965c15400f5634aa42fac8fb8f88 # v3.27.5
+      # A legitimate finding can fail a scan. Check each report independently
+      # so valid results are still published when its peer is missing or broken.
+      - name: Check backend report and summarize advisory IDs
+        id: report-backend
+        if: ${{ !cancelled() && steps.install-trivy.outcome == 'success' }}
+        run: |
+          python3 -B scripts/test_check_image_reports.py
+          image_id="$(docker image inspect --format '{{.Id}}' keepsave-backend:${{ github.sha }})"
+          python3 scripts/check_image_reports.py --directory "${{ steps.reports.outputs.dir }}" --image backend --image-id "$image_id"
+      - name: Check frontend report and summarize advisory IDs
+        id: report-frontend
+        if: ${{ !cancelled() && steps.install-trivy.outcome == 'success' }}
+        run: |
+          python3 -B scripts/test_check_image_reports.py
+          image_id="$(docker image inspect --format '{{.Id}}' keepsave-frontend:${{ github.sha }})"
+          python3 scripts/check_image_reports.py --directory "${{ steps.reports.outputs.dir }}" --image frontend --image-id "$image_id"
+      - name: Preserve the develop Trivy comparison
+        id: combined
+        if: ${{ !cancelled() && steps.report-backend.outcome == 'success' && steps.report-frontend.outcome == 'success' }}
+        run: python3 scripts/check_image_reports.py --directory "${{ steps.reports.outputs.dir }}" --combine
+      - name: Upload both validated images in the original Trivy category
+        id: publish-combined
+        if: ${{ !cancelled() && steps.combined.outcome == 'success' }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          sarif_file: .
+          sarif_file: ${{ steps.reports.outputs.dir }}/trivy.sarif
           category: trivy
+      # Never overwrite the base comparison with an incomplete result.
+      - name: Upload backend Trivy SARIF independently on partial failure
+        if: ${{ !cancelled() && steps.report-backend.outcome == 'success' && steps.publish-combined.outcome != 'success' }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ steps.reports.outputs.dir }}/trivy-backend.sarif
+          category: trivy-backend
+      - name: Upload frontend Trivy SARIF independently on partial failure
+        if: ${{ !cancelled() && steps.report-frontend.outcome == 'success' && steps.publish-combined.outcome != 'success' }}
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: ${{ steps.reports.outputs.dir }}/trivy-frontend.sarif
+          category: trivy-frontend
+
+      # The optional Rust service is not present in either Docker image.
+      - name: Check the Rust dependency lockfile
+        if: ${{ !cancelled() && steps.install-trivy.outcome == 'success' }}
+        run: |
+          export TRIVY_CACHE_DIR="$GITHUB_WORKSPACE/.cache/trivy"
+          bash scripts/check-rust-dependencies.sh
 
       # --- SBOM generation (INF-2): Syft SPDX, uploaded as build artifacts ---
       - name: SBOM (backend)

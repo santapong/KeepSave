@@ -61,7 +61,7 @@ docker create --name "$test_container" --label "keepsave.test-run=$run_id" \
   --cpus=2 --memory=2g --network "$network" --add-host=example.com:93.184.216.34 -e GOMAXPROCS=2 \
   -e KEEPSAVE_PLATFORM_POSTGRES_TEST=1 -e KEEPSAVE_SOCIAL_POSTGRES_TEST=1 \
   -v "$project_root/backend:/src" -v keepsave-neutral-go-build-20261002:/root/.cache/go-build -v keepsave-neutral-go-mod-20261002:/go/pkg/mod -w /src \
-  golang:1.27.1@sha256:e0174e51e81218523251d85d248a90d24c3d5e81543b4f07a5d66229397db190 \
+  golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a \
   go test -p 2 -race -count=1 ./internal/api ./internal/service ./internal/repository ./cmd/keepsave-vault ./internal/mcpauth ./internal/mcpgateway ./internal/harness ./internal/broker ./internal/runs ./internal/runner \
     -timeout 300s "$@" >/dev/null
 test_created=1

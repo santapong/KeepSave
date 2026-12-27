@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Rust secret write candidate — 2026-12-26
+
+- Added opt-in secret creation and updates to the [internal vault candidate](docs/releases/rust-secret-writes-0.1.0.md). Each accepted write commits an encrypted value, immutable journal revision, chained event and local job.
+- Added two-server tests for write authorization, encryption across rotation, stale revisions and rollback. The development proxy routes POST and PUT independently of reads. The dashboard reports conflicts and interrupted saves without replay.
+- Refreshed Go 1.27.5 build pins, Go modules and frontend dependencies. Updated the Rust JSON parser and time library and limited database type features to PostgreSQL. Kept environment names and descriptions separate in the accessible selector label.
+
 ### v0.1.0 integration checkpoint — 2026-12-07
 
 - Start the internal-vault integration line with Go, frontend package, and core API version metadata aligned.

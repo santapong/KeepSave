@@ -41,8 +41,8 @@
 .ks-landing .ks-live-dot { height: 5px; width: 5px; border-radius: 50%; background: var(--ks-accent); box-shadow: 0 0 13px #f4bf7655; }
 .ks-landing .ks-hero { position: relative; isolation: isolate; }
 .ks-landing .ks-hero-art { position: absolute; z-index: -1; inset: 0 0 0 0; overflow: hidden; pointer-events: none; }
-.ks-landing .ks-hero-art img { width: 100%; height: 100%; object-fit: cover; object-position: center 49%; }
-.ks-landing .ks-hero-art::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg,#08090de8 0%,#08090d7a 34%,#08090d00 62%),linear-gradient(0deg,#08090d 0%,#08090d00 24%,#08090d00 85%,#08090d33); }
+.ks-landing .ks-hero-art img { object-position: center; }
+.ks-landing .ks-hero-art::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg,#08090de8 0%,#08090da6 36%,#08090d00 61%),linear-gradient(0deg,#08090d 0%,#08090d00 24%,#08090d00 85%,#08090d33); }
 .ks-landing .ks-hero-inner { position: relative; display: flex; align-items: center; min-height: 636px; padding-block: 85px; }
 .ks-landing .ks-hero-copy { position: relative; max-width: 730px; z-index: 1; }
 .ks-landing h1 { margin-top: 25px; font-size: clamp(48px, 5.4vw, 80px); font-weight: 480; letter-spacing: -.065em; line-height: 1.08; }
@@ -58,7 +58,6 @@
 .ks-landing .ks-art-caption > span { width: 30px; height: 1px; background: #9a7951; }
 .ks-landing .ks-hero-bottom { min-height: 65px; display: flex; justify-content: space-between; align-items: center; gap: 20px; color: var(--ks-muted); font: 10px/1.5 var(--font-mono), monospace; letter-spacing: .09em; border-bottom: 1px solid var(--ks-border); }
 .ks-landing .ks-hero-bottom a { display: flex; align-items: center; gap: 12px; min-height: 44px; letter-spacing: .01em; }
-.ks-landing .ks-art-fallback { position: absolute; left: 72%; top: 50%; transform: translate(-50%,-50%); }
 .ks-landing .ks-section-intro { display: flex; justify-content: space-between; align-items: flex-end; gap: 60px; margin-bottom: 48px; }
 .ks-landing h2 { margin-top: 18px; font-size: clamp(32px, 3.4vw, 46px); font-weight: 480; line-height: 1.16; letter-spacing: -.045em; }
 .ks-landing h2 > span { color: #a9a49c; }
@@ -258,7 +257,6 @@
   .ks-landing .ks-nav .ks-button-small svg { display: none; }
   .ks-landing .ks-hero-inner { min-height: 700px; align-items: flex-end; padding-block: 280px 42px; }
   .ks-landing .ks-hero-art { left: -70%; right: -10%; height: 420px; opacity: 1; }
-  .ks-landing .ks-hero-art img { object-position: 64% center; }
   .ks-landing .ks-hero-art::after { background: linear-gradient(0deg,#08090d 0%,#08090d00 53%),linear-gradient(90deg,#08090d44,transparent 50%); }
   .ks-landing .ks-hero-copy { width: 100%; }
   .ks-landing .ks-hero-copy .ks-eyebrow { font-size: 8px; }

@@ -1,0 +1,87 @@
+name: Rust API compatibility
+on:
+  pull_request:
+    paths:
+      - 'backend-rust/**'
+      - 'backend/**'
+      - 'sdks/python/**'
+      - 'frontend/vite.config.ts'
+      - 'frontend/scripts/test-rust-public-proxy.mjs'
+      - 'frontend/src/api/client.ts'
+      - 'frontend/src/api/client.test.ts'
+      - 'frontend/package*.json'
+      - '.github/workflows/rust-public-api.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    defaults:
+      run:
+        working-directory: backend-rust
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Select the tested Rust toolchain
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
+          rustup override set 1.99.1
+      - name: Check and build the API
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --release --locked
+      - uses: actions/setup-go@3041bf56c941b39c61721a86cd11f3bb1338122a # v5.2.0
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: backend/go.sum
+      - name: Build the Go parity reference from this checkout
+        working-directory: backend
+        run: CGO_ENABLED=0 go build -mod=readonly -trimpath -p=2 -o "$RUNNER_TEMP/keepsave-go" ./cmd/server
+      - name: Check Go and Rust envelope compatibility before HTTP comparisons
+        run: |
+          export KEEPSAVE_GO_CRYPTO_REFERENCE="$RUNNER_TEMP/go-crypto"
+          (cd tests/go-interop && CGO_ENABLED=0 go build -mod=readonly -trimpath -p=2 -o "$KEEPSAVE_GO_CRYPTO_REFERENCE" .)
+          cargo test --locked --features go-interop --test vault_interop
+          cargo clippy --locked --features go-interop --test vault_interop -- -D warnings
+      - name: Exercise PostgreSQL and HTTP with Robot Framework
+        env:
+          PG_BIN: /usr/lib/postgresql/16/bin
+        run: |
+          test -x "$PG_BIN/initdb"
+          python3 -m venv "$RUNNER_TEMP/robot-venv"
+          "$RUNNER_TEMP/robot-venv/bin/pip" install robotframework==7.4.2
+          export KEEPSAVE_RUST_TEST_BINARY="$PWD/target/release/keepsave-public-api"
+          "$RUNNER_TEMP/robot-venv/bin/python" -m robot --outputdir "$RUNNER_TEMP/robot-report" tests/acceptance.robot
+      - name: Compare Go and Rust protected routes on private loopback
+        run: |
+          for zone in Asia/Bangkok UTC; do
+            sudo unshare --net -- sh -ec '
+            ip link set lo up
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups env HOME="$3" \
+              KEEPSAVE_PARITY_TIMEZONE="$5" PG_BIN=/usr/lib/postgresql/16/bin KEEPSAVE_GO_TEST_BINARY="$4/keepsave-go" \
+              KEEPSAVE_RUST_TEST_BINARY="$PWD/target/release/keepsave-public-api" \
+              KEEPSAVE_GO_CRYPTO_REFERENCE="$4/go-crypto" \
+              "$4/robot-venv/bin/python" -m robot --outputdir "$4/auth-parity-report/$5" \
+                tests/auth_parity.robot tests/revocation_parity.robot tests/metadata_parity.robot tests/secret_read_parity.robot \
+                tests/batch_history_parity.robot tests/secret_write_parity.robot tests/workload_safety.robot
+          ' sh "$(id -u)" "$(id -g)" "$HOME" "$RUNNER_TEMP" "$zone"
+          done
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af
+        with:
+          node-version: '24.22.2'
+      - name: Check local frontend routing
+        working-directory: frontend
+        run: |
+          npm ci --ignore-scripts --no-audit
+          node --test scripts/test-rust-public-proxy.mjs
+          npm test -- src/api/client.test.ts --maxWorkers=1

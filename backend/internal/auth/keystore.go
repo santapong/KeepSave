@@ -5,8 +5,8 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
-	"encoding/binary"
 	"fmt"
+	"math/big"
 	"sync"
 
 	"github.com/google/uuid"
@@ -162,17 +162,16 @@ func (ks *Keystore) PublicKeySet() []JWK {
 	out := make([]JWK, 0, len(ks.byKid))
 	for _, e := range ks.byKid {
 		pub := &e.priv.PublicKey
-		eBytes := make([]byte, 8)
-		binary.BigEndian.PutUint64(eBytes, uint64(pub.E))
-		// trim leading zero bytes of the exponent
-		i := 0
-		for i < len(eBytes)-1 && eBytes[i] == 0 {
-			i++
+		// Only publish valid positive RSA exponents. Bytes returns a
+		// minimal unsigned big-endian integer, the existing JWKS wire form.
+		if pub.E < 3 || pub.E%2 == 0 {
+			continue
 		}
+		eBytes := big.NewInt(int64(pub.E)).Bytes()
 		out = append(out, JWK{
 			Kty: "RSA", Use: "sig", Alg: e.alg, Kid: e.kid,
 			N: base64.RawURLEncoding.EncodeToString(pub.N.Bytes()),
-			E: base64.RawURLEncoding.EncodeToString(eBytes[i:]),
+			E: base64.RawURLEncoding.EncodeToString(eBytes),
 		})
 	}
 	return out

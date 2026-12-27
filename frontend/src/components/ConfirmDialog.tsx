@@ -15,6 +15,7 @@ interface ConfirmDialogProps {
   description: string;
   confirmLabel?: string;
   onConfirm: () => void;
+  onRestoreFocus?: () => void;
 }
 
 export function ConfirmDialog({
@@ -24,15 +25,21 @@ export function ConfirmDialog({
   description,
   confirmLabel = 'Delete',
   onConfirm,
+  onRestoreFocus,
 }: ConfirmDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-md" onCloseAutoFocus={event => {
+        if (onRestoreFocus) {
+          event.preventDefault();
+          onRestoreFocus();
+        }
+      }}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
-        <DialogFooter>
+        <DialogFooter className="gap-y-2">
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>

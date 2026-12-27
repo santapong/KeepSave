@@ -1,0 +1,109 @@
+.ks-workspace .ks-account-settings {
+  max-width: 1280px;
+}
+
+.ks-account-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr);
+  gap: clamp(24px, 3vw, 44px);
+  align-items: start;
+}
+
+.ks-account-grid :is(h2, h3, p, ul) { margin: 0; }
+.ks-account-grid h2 { font-size: 18px; line-height: 1.35; font-weight: 550; letter-spacing: -.025em; }
+.ks-account-grid h3 { font-size: 14px; line-height: 1.45; font-weight: 550; }
+.ks-account-grid p { font-size: 13px; line-height: 1.65; color: var(--cz-ink-mute); }
+.ks-account-grid .ks-auth-error { color: var(--cz-stop); margin-block: 12px; }
+.ks-account-grid .ks-connections-list { margin-top: 16px; }
+.ks-account-grid .ks-connections-row { padding: 14px; gap: 10px; flex-wrap: wrap; }
+.ks-account-grid .ks-connections-row strong { font-size: 14px; font-weight: 550; }
+.ks-account-grid .ks-connections-row p { font-size: 12px; margin-top: 3px; }
+.ks-account-options { display: grid; gap: 18px; min-width: 0; }
+.ks-account-options > .cz-card { min-width: 0; max-width: none; overflow-wrap: anywhere; padding: 24px; }
+.ks-account-options > .cz-card > p { margin-top: 8px; }
+.ks-account-options .ks-sign-in-options .ks-connections-list { gap: 0; }
+.ks-sign-in-options .ks-connections-row { border-radius: 0; border-width: 1px 0 0; padding: 16px 0; }
+.ks-sign-in-options .ks-connections-row:last-child { padding-bottom: 0; }
+.ks-sessions { min-width: 0; }
+.ks-sessions-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+.ks-sessions .cz-btn { min-height: 42px; font-size: 12px; }
+.ks-sessions .ks-session-message {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 12px 16px;
+  margin: 0 0 16px;
+  border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
+  color: var(--cz-go);
+  border-radius: 9px;
+}
+.ks-sessions .ks-session-message.is-warning { color: var(--cz-warn); }
+.ks-sessions .ks-session-message svg { flex-shrink: 0; }
+.ks-sessions-panel ul { list-style: none; padding: 0; }
+.ks-sessions-panel > ul { border-radius: inherit; background: linear-gradient(95deg, var(--ks-hover), transparent); }
+.ks-session-row { padding: 20px 22px; }
+.ks-session-row + .ks-session-row { border-top: 1px solid var(--cz-rule); }
+.ks-session-summary {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) auto;
+  gap: 13px;
+  align-items: start;
+}
+.ks-session-icon {
+  display: grid;
+  place-items: center;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--ks-soft);
+  color: var(--cz-ink-mute);
+}
+.ks-session-icon.is-current { color: var(--cz-accent-hi); background: var(--cz-accent-bg); }
+.ks-session-info { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.ks-session-info strong { font-size: 15px; font-weight: 550; letter-spacing: -.01em; }
+.ks-session-info span, .ks-session-state { color: var(--cz-ink-mute); font-size: 12px; line-height: 1.55; }
+.ks-session-info .ks-session-ip { font: 11px/1.5 var(--font-mono); }
+.ks-session-state { font-weight: 500; }
+.ks-session-details { margin: 3px 0 -6px 51px; }
+.ks-sessions summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  min-height: 32px;
+  color: var(--cz-ink-dim);
+}
+.ks-sessions summary::-webkit-details-marker { display: none; }
+.ks-sessions summary:focus-visible { outline: 2px solid var(--cz-accent); outline-offset: 3px; }
+.ks-sessions summary:hover { color: var(--cz-accent-hi); }
+.ks-sessions details[open] > summary .ks-icon-ChevronRight { transform: rotate(90deg); }
+.ks-session-details summary { width: fit-content; }
+.ks-session-details p { overflow-wrap: anywhere; font-size: 12px; margin: 4px 0 8px; }
+.ks-other-sessions, .ks-session-history { border-top: 1px solid var(--cz-rule); }
+.ks-other-sessions:first-child { border-top: 0; }
+.ks-other-sessions h3 { padding: 20px 22px 0; }
+.ks-other-sessions > p { margin: 6px 22px 20px; }
+.ks-session-history > summary { gap: 9px; padding: 16px 22px; font-size: 13px; font-weight: 500; }
+.ks-session-history > summary .ks-icon-ChevronRight { margin-left: auto; }
+.ks-session-history ul { border-top: 1px solid var(--cz-rule); }
+.ks-sessions .ks-session-limit { margin-top: 12px; }
+
+@media (max-width: 1120px) {
+  .ks-account-grid { grid-template-columns: minmax(0, 1fr); max-width: 760px; }
+}
+
+@media (max-width: 540px) {
+  .ks-session-row { padding: 17px 14px; }
+  .ks-session-summary { grid-template-columns: 26px minmax(0, 1fr) auto; gap: 9px; }
+  .ks-session-icon { height: 26px; border-radius: 7px; }
+  .ks-session-icon svg { width: 16px; }
+  .ks-session-info strong { font-size: 14px; }
+  .ks-session-details { margin-left: 35px; }
+  .ks-sessions .cz-btn { padding-inline: 10px; min-height: 44px; }
+  .ks-sessions .ks-session-details summary { min-height: 40px; }
+  .ks-other-sessions h3 { padding-inline: 14px; }
+  .ks-other-sessions > p { margin-inline: 14px; }
+  .ks-session-history > summary { padding-inline: 14px; }
+  .ks-account-options > .cz-card { padding: 18px; }
+}

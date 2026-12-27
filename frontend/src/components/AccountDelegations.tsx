@@ -41,7 +41,7 @@ export function AccountDelegations() {
     } catch (e) { setError(e instanceof Error ? e.message : 'Revocation was not confirmed. The connection remains listed.'); }
     finally { setBusy(false); }
   }
-  return <section className="cz-card ks-connections" style={{ padding: 24, marginTop: 36 }} aria-labelledby="account-delegations-title">
+  return <section className="cz-card ks-connections" aria-labelledby="account-delegations-title">
     <h2 id="account-delegations-title">Tool connections</h2>
     <p className="cz-muted">Review the clients allowed to use your approved KeepSave tools.</p>
     {!capabilities && <p role="status">Checking tool connection availability…</p>}

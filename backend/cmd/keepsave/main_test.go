@@ -56,7 +56,7 @@ func TestCmdRun_InjectsSecrets(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := &CLI{apiURL: srv.URL, client: &http.Client{}}
+	c := &CLI{apiURL: srv.URL, client: &http.Client{}, apiKey: "fixture"}
 	out := filepath.Join(t.TempDir(), "out.txt")
 	err := c.cmdRun([]string{"--project", "p1", "--env", "alpha", "--", "sh", "-c", "printf %s \"$FOO\" > " + out})
 	if err != nil {

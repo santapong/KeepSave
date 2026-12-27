@@ -1,343 +1,217 @@
-import { useState, useEffect, type FormEvent } from 'react';
-import { listAPIKeys, createAPIKey, deleteAPIKey } from '../api/client';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { deleteAPIKey, getKeySafety, listAPIKeys, type KeySafety } from '../api/client';
 import type { APIKey } from '../types';
-import { cn } from '@/lib/utils';
-import { useToast } from '@/hooks/useToast';
-import { Button } from '@/components/ui/button';
-import { Card, CardContent } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Skeleton } from '@/components/ui/skeleton';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
-import {
-  Select,
-  SelectTrigger,
-  SelectValue,
-  SelectContent,
-  SelectItem,
-} from '@/components/ui/select';
-import { Plus, Trash2, Copy, Check, Key } from '@/components/icons';
+import { Activity, Check, Copy, KeyRound, LockKeyhole, Plus, RefreshCw, ShieldCheck, Trash2 } from './icons';
+import { Button } from './ui/button';
 import { TypedConfirmModal } from './TypedConfirmModal';
 import { HoldToReveal } from './cosmic/HoldToReveal';
+import { KeyGrantForm } from './KeyGrantForm';
+import { KeyAccountAccess } from './KeyAccountAccess';
+import '../styles/project-keys.css';
 
-interface ProjectAPIKeysPanelProps {
-  projectId: string;
-}
-
-const SCOPES = ['read', 'write', 'delete', 'promote'] as const;
-const SCOPE_DESCRIPTIONS: Record<string, string> = {
-  read: 'Read permitted secret values, including batch reads',
-  write: 'Create, update, and delete permitted secrets (legacy scope)',
-  delete: 'Delete permitted secrets; versioned vaults retain tombstones and history',
-  promote: 'Reserved legacy scope; promotion routes require a human session',
+interface ProjectAPIKeysPanelProps { projectId: string; rotationVersion?: number }
+type WorkloadReport = KeySafety['reports'][number];
+const statuses: Record<WorkloadReport['status'], string> = {
+  success: 'Run succeeded', provider_rejected: 'Provider rejected token',
+  vault_denied: 'Vault access denied', provider_unavailable: 'Provider unavailable',
 };
 
-export function ProjectAPIKeysPanel({ projectId }: ProjectAPIKeysPanelProps) {
+function OneTimeKey({ value, dismiss }: { value: string; dismiss: () => void }) {
+  const [copy, setCopy] = useState<'idle' | 'copied' | 'failed'>('idle');
+  useEffect(() => {
+    const hide = () => { if (document.hidden) dismiss(); };
+    const timer = window.setTimeout(dismiss, 60_000);
+    document.addEventListener('visibilitychange', hide);
+    window.addEventListener('pagehide', dismiss);
+    hide();
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', hide);
+      window.removeEventListener('pagehide', dismiss);
+    };
+  }, [dismiss]);
+  async function copyKey() {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopy('copied');
+    } catch {
+      setCopy('failed');
+    }
+  }
+  return <section className="cz-card ks-key-issued" aria-label="One-time API key">
+    <h3><Check size={18} /> Key created</h3>
+    <p>Save this key in the workload’s private store. It disappears in one minute or when you leave this tab.</p>
+    <div className="ks-key-actions">
+      <HoldToReveal value={value} bricks={16} />
+      <Button size="sm" variant="outline" onClick={copyKey}><Copy size={14} />{copy === 'copied' ? 'Copied' : 'Copy key'}</Button>
+      <Button size="sm" onClick={dismiss}>Done</Button>
+    </div>
+    {copy === 'failed' && <p role="alert">Clipboard unavailable. Hold to reveal and copy privately.</p>}
+    {copy === 'copied' && <p role="status">Clear your clipboard after storing the key.</p>}
+  </section>;
+}
+
+function Offboarding({ name, dismiss }: { name: string; dismiss: () => void }) {
+  return <section className="ks-key-followup cz-card" aria-label="Offboarding checklist">
+    <div className="ks-key-eyebrow"><ShieldCheck size={16} /> {name}</div>
+    <h3>Vault access revoked</h3>
+    <p>New reads with this key should return 401. Values already copied can still work at the provider.</p>
+    <ol>
+      <li>Clear cached values with <code>client.clear_cache()</code>. Discard saved copies and restart affected jobs.</li>
+      <li>Rotate the provider credential and update authorized workloads with its replacement.</li>
+      <li>Verify the old token fails at the provider and the replacement succeeds. Check human sessions separately.</li>
+    </ol>
+    <Button size="sm" variant="outline" onClick={dismiss}>Dismiss checklist</Button>
+  </section>;
+}
+
+function Health({ report, safety }: { report?: WorkloadReport; safety: KeySafety | null }) {
+  if (!safety) return <span>Unknown</span>;
+  if (!safety.reports_supported) return <span>Unavailable</span>;
+  if (!report) return <span>No report</span>;
+  return <div>
+    <strong className={report.status === 'success' ? 'ks-key-ok ks-reported' : 'ks-key-warning ks-reported'}>
+        <Activity size={15} />{statuses[report.status] ?? 'Unknown outcome'}
+      </strong>
+    <small>Reported {new Date(report.reported_at).toLocaleString()}</small>
+  </div>;
+}
+
+function ProjectKeys({ projectId, rotationVersion }: ProjectAPIKeysPanelProps) {
   const [keys, setKeys] = useState<APIKey[]>([]);
+  const [safety, setSafety] = useState<KeySafety | null>(null);
+  const [reportRefresh, setReportRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [deleteError, setDeleteError] = useState('');
-  const [showCreate, setShowCreate] = useState(false);
-  const [name, setName] = useState('');
-  const [selectedScopes, setSelectedScopes] = useState<Set<string>>(new Set(['read']));
-  const [environment, setEnvironment] = useState('');
-  const [newRawKey, setNewRawKey] = useState('');
-  const [creating, setCreating] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<APIKey | null>(null);
-  const { toast } = useToast();
+  const [issuing, setIssuing] = useState(false);
+  const [issued, setIssued] = useState<{ id: string; raw: string } | null>(null);
+  const [target, setTarget] = useState<APIKey | null>(null);
+  const [revoking, setRevoking] = useState(false);
+  const [offboarded, setOffboarded] = useState('');
+  const ticket = useRef(0);
+  const dismiss = useCallback(() => setIssued(null), []);
 
-  useEffect(() => {
-    listAPIKeys()
-      .then((all) => setKeys(all.filter((k) => k.project_id === projectId)))
-      .catch((err) => setError(err instanceof Error ? err.message : 'Failed to load API keys'))
-      .finally(() => setLoading(false));
+  const refresh = useCallback(async () => {
+    const req = ++ticket.current;
+    setLoading(true);
+    try {
+      const list = await listAPIKeys();
+      if (req !== ticket.current) return;
+      const visible = list.filter(k => k.project_id === projectId);
+      setKeys(visible);
+      setIssued(old => old && visible.some(k => k.id === old.id) ? old : null);
+      setError('');
+    } catch {
+      if (req !== ticket.current) return;
+      setKeys([]);
+      setIssued(null);
+      setError('Could not confirm current keys. Refresh before creating or revoking a key.');
+    }
+    setLoading(false);
   }, [projectId]);
+  useEffect(() => {
+    void refresh();
+    return () => { ticket.current += 1; };
+  }, [refresh]);
 
-  function toggleScope(scope: string) {
-    setSelectedScopes((prev) => {
-      const next = new Set(prev);
-      if (next.has(scope)) next.delete(scope);
-      else next.add(scope);
-      return next;
-    });
-  }
+  // Rotation changes storage metadata only. A late report response must not
+  // restore a revoked row or clear an unresolved issuance warning.
+  useEffect(() => {
+    let active = true;
+    getKeySafety(projectId).then(
+      info => { if (active) setSafety(info); },
+      () => { if (active) setSafety(null); },
+    );
+    return () => { active = false; };
+  }, [projectId, rotationVersion, reportRefresh]);
 
-  async function handleCreate(e: FormEvent) {
-    e.preventDefault();
-    setError('');
-    setCreating(true);
+  async function revoke(key: APIKey) {
+    if (revoking) return;
+    setRevoking(true);
+    if (issued?.id === key.id) dismiss();
     try {
-      const resp = await createAPIKey(
-        name,
-        projectId,
-        Array.from(selectedScopes).sort(),
-        environment || undefined
-      );
-      setNewRawKey(resp.raw_key);
-      setName('');
-      setSelectedScopes(new Set(['read']));
-      setEnvironment('');
-      toast({ title: 'Created', description: 'API key created successfully' });
-      const all = await listAPIKeys();
-      setKeys(all.filter((k) => k.project_id === projectId));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create API key');
+      await deleteAPIKey(key.id);
+      setKeys(list => list.filter(item => item.id !== key.id));
+      setOffboarded(key.name);
+    } catch {
+      setError('Could not confirm revocation. Refresh the list and verify access before retrying.');
     } finally {
-      setCreating(false);
+      setRevoking(false);
     }
   }
 
-  async function performDelete(id: string) {
-    setDeleteError('');
-    try {
-      await deleteAPIKey(id);
-      setKeys((prev) => prev.filter((k) => k.id !== id));
-      toast({ title: 'Deleted', description: 'API key deleted' });
-    } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Failed to delete API key');
-    }
-  }
-
-  function handleToggleCreate() {
-    setShowCreate((v) => !v);
-    setNewRawKey('');
-    setCopied(false);
-  }
-
-  async function handleCopy() {
-    await navigator.clipboard.writeText(newRawKey);
-    setCopied(true);
-    toast({ title: 'Copied', description: 'API key copied to clipboard' });
-    setTimeout(() => setCopied(false), 2000);
-  }
-
-  return (
-    <div>
-      {/* Header */}
-      <div className="flex justify-between items-start mb-5">
-        <div>
-          <h2 className="text-lg font-semibold">API Keys</h2>
-          <p className="text-sm text-muted-foreground mt-1">
-            Scoped keys for AI agents, CI/CD pipelines, and services to access this project's secrets.
-          </p>
-        </div>
-        <Button onClick={handleToggleCreate} variant={showCreate ? 'outline' : 'default'}>
-          {showCreate ? 'Cancel' : <><Plus className="mr-2 h-4 w-4" /> Create API Key</>}
-        </Button>
+  const usage = safety?.encryption;
+  return <div className="ks-keys">
+    <div className="ks-key-top">
+      <div>
+        <h2>{issuing ? 'Create an API key' : 'API Keys'}</h2>
+        <p>{issuing ? 'Choose the smallest set of permissions your workload needs.' : 'Manage credentials and the last outcome reported by each workload.'}</p>
       </div>
-
-      {/* Errors */}
-      {error && (
-        <div className="bg-destructive/10 text-destructive rounded-md px-3 py-2 text-sm mb-4">
-          {error}
-        </div>
-      )}
-      {deleteError && (
-        <div className="bg-destructive/10 text-destructive rounded-md px-3 py-2 text-sm mb-4">
-          {deleteError}
-        </div>
-      )}
-
-      {/* One-time raw key success box */}
-      {newRawKey && (
-        <Card className="mb-4 border-green-500/25 bg-green-500/10">
-          <CardContent className="p-4">
-            <p className="font-semibold text-sm mb-1">API Key Created</p>
-            <p className="text-sm text-muted-foreground mb-2.5">
-              Copy this key now — it will not be shown again. Press and hold to reveal it.
-            </p>
-            <div className="flex items-center gap-2">
-              <div className="flex-1 min-w-0">
-                <HoldToReveal value={newRawKey} bricks={16} />
-              </div>
-              <Button variant="outline" size="sm" onClick={handleCopy} className="shrink-0">
-                {copied ? (
-                  <><Check className="mr-1 h-3 w-3 text-green-500" /> Copied!</>
-                ) : (
-                  <><Copy className="mr-1 h-3 w-3" /> Copy</>
-                )}
-              </Button>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Create form */}
-      {showCreate && (
-        <Card className="mb-6">
-          <CardContent className="p-5">
-            <form onSubmit={handleCreate}>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <Label className="text-sm font-medium">Key Name</Label>
-                  <Input
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    required
-                    placeholder="my-agent-key"
-                    className="mt-1"
-                  />
-                </div>
-                <div>
-                  <Label className="text-sm font-medium">Environment</Label>
-                  <Select value={environment} onValueChange={setEnvironment}>
-                    <SelectTrigger className="mt-1">
-                      <SelectValue placeholder="All environments" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="">All environments</SelectItem>
-                      <SelectItem value="alpha">Alpha</SelectItem>
-                      <SelectItem value="uat">UAT</SelectItem>
-                      <SelectItem value="prod">PROD</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                {/* Scopes */}
-                <div className="col-span-2">
-                  <Label className="text-sm font-medium block mb-2">Scopes</Label>
-                  <div className="flex flex-col gap-1.5">
-                    {SCOPES.map((scope) => (
-                      <label
-                        key={scope}
-                        className={cn(
-                          'flex items-start gap-2 p-2 px-2.5 rounded cursor-pointer border transition-colors',
-                          selectedScopes.has(scope)
-                            ? 'bg-primary/5 border-primary'
-                            : 'bg-transparent border-border'
-                        )}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={selectedScopes.has(scope)}
-                          onChange={() => toggleScope(scope)}
-                          className="mt-0.5 shrink-0 rounded"
-                        />
-                        <div>
-                          <code className="text-xs font-semibold">{scope}</code>
-                          <span className="text-xs text-muted-foreground ml-2">
-                            {SCOPE_DESCRIPTIONS[scope]}
-                          </span>
-                        </div>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              <Button
-                type="submit"
-                disabled={creating || selectedScopes.size === 0}
-                className="mt-4"
-              >
-                {creating ? 'Creating...' : 'Create Key'}
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
-      )}
-
-      {/* Content */}
-      {loading ? (
-        <div className="space-y-2">
-          {[1, 2].map((i) => (
-            <Skeleton key={i} className="h-14 w-full rounded-lg" />
-          ))}
-        </div>
-      ) : keys.length === 0 ? (
-        <Card className="text-center py-8 px-6">
-          <CardContent className="p-0 flex flex-col items-center">
-            <Key className="h-8 w-8 text-muted-foreground opacity-50 mb-3" />
-            <p className="font-semibold text-sm mb-1">No API keys for this project</p>
-            <p className="text-sm text-muted-foreground">
-              Create a key above to allow agents, scripts, or CI/CD pipelines to access this project's secrets.
-            </p>
-          </CardContent>
-        </Card>
-      ) : (
-        <Card>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Name</TableHead>
-                <TableHead>Scopes</TableHead>
-                <TableHead>Environment</TableHead>
-                <TableHead>Created</TableHead>
-                <TableHead></TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {keys.map((k) => (
-                <TableRow key={k.id}>
-                  <TableCell>
-                    <strong className="text-sm">{k.name}</strong>
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex flex-wrap gap-1">
-                      {k.scopes?.map((s) => (
-                        <Badge key={s} variant="outline" className="text-[11px] font-normal">
-                          {s}
-                        </Badge>
-                      ))}
-                    </div>
-                  </TableCell>
-                  <TableCell>
-                    {k.environment ? (
-                      <span className="text-xs font-semibold uppercase">
-                        {k.environment}
-                      </span>
-                    ) : (
-                      <span className="text-xs text-muted-foreground">All</span>
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <span className="text-xs text-muted-foreground">
-                      {new Date(k.created_at).toLocaleDateString()}
-                    </span>
-                  </TableCell>
-                  <TableCell>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="text-destructive border-destructive hover:bg-destructive/10 h-7 text-xs"
-                      onClick={() => setDeleteTarget(k)}
-                    >
-                      <Trash2 className="mr-1 h-3 w-3" /> Delete
-                    </Button>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </Card>
-      )}
-
-      <TypedConfirmModal
-        open={!!deleteTarget}
-        onOpenChange={(open) => {
-          if (!open) setDeleteTarget(null);
-        }}
-        title="Delete API key"
-        description={
-          deleteTarget
-            ? `Permanently delete "${deleteTarget.name}". Agents and services using this key will lose access immediately. This cannot be undone.`
-            : ''
-        }
-        confirmPhrase={deleteTarget?.name ?? ''}
-        confirmLabel="Delete key"
-        onConfirm={() => {
-          if (deleteTarget) performDelete(deleteTarget.id);
-        }}
-      />
+      {!issuing && <div className="ks-key-actions">
+        <Button variant="outline" disabled={loading || revoking} onClick={() => { setReportRefresh(n => n + 1); void refresh(); }} aria-label="Refresh keys and reports"><RefreshCw size={16} /></Button>
+        <Button disabled={loading || revoking || !!error} onClick={() => { dismiss(); setIssuing(true); }}>
+          <Plus size={16} />Create API Key
+        </Button>
+      </div>}
     </div>
-  );
+    {error && <p role="alert" className="ks-key-warning">{error}</p>}
+    {issuing && <KeyGrantForm projectId={projectId} onCancel={() => setIssuing(false)}
+      onIssued={(key, raw) => {
+        ++ticket.current;
+        setLoading(false);
+        setIssuing(false);
+        setKeys(items => [key, ...items.filter(k => k.id !== key.id)]);
+        setIssued({ id: key.id, raw });
+      }}
+      onUncertain={() => {
+        setIssuing(false);
+        setError('We could not confirm creation. Refresh the list first. Revoke any unexpected key before trying again.');
+      }} />}
+    {issued && <OneTimeKey value={issued.raw} dismiss={dismiss} />}
+    {offboarded && <Offboarding name={offboarded} dismiss={() => setOffboarded('')} />}
+    {!loading && !safety && <p role="status">Reports and encryption counts require a current project owner session and a compatible API.</p>}
+    {usage && <div className="ks-key-usage">
+      <LockKeyhole size={15} />
+      <span>AES-256-GCM</span>
+      <span>{usage.sealed_revisions.toLocaleString()} encrypted revisions with the active data key</span>
+      {usage.rotation_recommended && <strong className="ks-key-warning">Rotation recommended · review project key usage</strong>}
+    </div>}
+    {loading ? <p role="status">Loading keys and reports…</p> : keys.length > 0 ?
+      <section aria-label="Project keys" className="cz-card ks-key-list">
+        {keys.map(key => <article key={key.id}>
+          <div className="ks-key-title">
+            <strong>{key.name}</strong>
+            <small>{key.environment?.toUpperCase() || 'All environments'} · Created {new Date(key.created_at).toLocaleDateString()}</small>
+            <div className="ks-key-tags">{key.scopes.map((scope, i) => <code key={i}>{scope}</code>)}</div>
+            <div><KeyAccountAccess grant={key} /></div>
+          </div>
+          <div><span className="ks-key-caption">Expiry</span>
+            {key.expires_at ? <time dateTime={key.expires_at}>{new Date(key.expires_at).toLocaleString()}</time> : 'None recorded'}
+          </div>
+          <div><span className="ks-key-caption">Workload report</span>
+            <Health report={safety?.reports.find(r => r.key_id === key.id)} safety={safety} />
+          </div>
+          <Button size="sm" variant="outline" className="ks-key-revoke" disabled={revoking || issuing || !!error}
+            aria-label={'Revoke ' + key.name} onClick={() => setTarget(key)}><Trash2 size={14} /> Revoke</Button>
+        </article>)}
+      </section> : !error && !issuing && <div className="cz-card ks-keys-empty">
+        <KeyRound size={24} /><h3>No API keys for this project</h3>
+        <p>Start with Alpha and choose the exact names your first job needs.</p>
+      </div>}
+    {safety?.reports_supported && <details className="ks-key-help">
+      <summary><Activity size={15} /> How workload reporting works</summary>
+      <p>Reports come from the workload. KeepSave does not test your provider. Use the Python SDK with a read key after a run.</p>
+      <code>client.report_workload_health(project_id, "success")</code>
+      <p>You can also report <code>vault_denied</code>, <code>provider_rejected</code> or <code>provider_unavailable</code>. Send at most one report every 30 seconds. A revoked key cannot report.</p>
+    </details>}
+    <TypedConfirmModal open={target !== null} onOpenChange={open => { if (!open) setTarget(null); }}
+      title="Revoke API key" confirmPhrase={target?.name ?? ''} confirmLabel="Revoke key"
+      description={target ? `Revoke “${target.name}” in ${target.environment || 'all environments'}? New reads will stop. You must also clear cached values and rotate credentials at the provider. This cannot be undone.` : ''}
+      onConfirm={() => { if (target) void revoke(target); }} />
+  </div>;
+}
+
+// Keep preview, one-time credential and late responses inside the originating project.
+export function ProjectAPIKeysPanel(props: ProjectAPIKeysPanelProps) {
+  return <ProjectKeys key={props.projectId} {...props} />;
 }

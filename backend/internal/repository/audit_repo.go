@@ -151,8 +151,8 @@ func (r *AuditRepository) DeleteOlderThan(days int) (int64, error) {
 }
 
 // pruneChained deletes chained rows older than cutoff and re-anchors the chain
-// from the new earliest surviving row, so VerifyChain still holds. It MUST be
-// called with r.mu held. It walks the chain from genesis (prev_hash=="") in
+// from the new earliest surviving row, so VerifyChain still holds. It must
+// hold the durable head lock throughout verification and pruning. It walks the chain from genesis (prev_hash=="") in
 // link order, deletes the leading run of rows whose created_at < cutoff, sets
 // the first surviving row's prev_hash to "" (new genesis), and recomputes
 // entry_hash for every surviving row forward — updating the durable head to the
@@ -164,7 +164,8 @@ func (r *AuditRepository) pruneChained(cutoff time.Time) (int64, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	if _, err = r.lockHead(tx); err != nil {
+	head, err := r.lockHead(tx)
+	if err != nil {
 		return 0, err
 	}
 	rows, err := tx.Query(Q(r.dialect, `SELECT id, user_id, project_id, action, environment, details, ip_address, prev_hash, entry_hash, created_at
@@ -217,7 +218,7 @@ func (r *AuditRepository) pruneChained(cutoff time.Time) (int64, error) {
 			break
 		}
 		want := computeEntryHash(key, cur, row.userID, row.projectID, row.action, row.environment, canonicalizeJSON(row.details), row.ipAddress)
-		if want != row.entryHash {
+		if !hmac.Equal([]byte(want), []byte(row.entryHash)) {
 			return 0, fmt.Errorf("audit chain integrity failure")
 		}
 		ordered = append(ordered, row)
@@ -227,6 +228,10 @@ func (r *AuditRepository) pruneChained(cutoff time.Time) (int64, error) {
 
 	if len(byPrev) != 0 {
 		return 0, fmt.Errorf("audit chain is disconnected")
+	}
+	// Re-anchoring must never mask a missing tip or overwrite a stale head.
+	if !hmac.Equal([]byte(head), []byte(cur)) {
+		return 0, fmt.Errorf("audit head does not match chain")
 	}
 	// The delete set is the leading run older than cutoff. Audit is append-only
 	// so the oldest rows are the earliest links; stop at the first survivor.
@@ -244,8 +249,7 @@ func (r *AuditRepository) pruneChained(cutoff time.Time) (int64, error) {
 
 	// Delete the old prefix AND re-anchor the survivors ATOMICALLY: a partial
 	// prune would leave the tamper-evident chain broken (VerifyChain failing at
-	// the boundary). the durable head is updated only after the tx commits, so the
-	// in-memory tip can never diverge from the persisted chain.
+	// the boundary). Commit the new durable head in the same transaction.
 	for _, row := range ordered[:deleteCount] {
 		if _, err := tx.Exec(Q(r.dialect, `DELETE FROM audit_log WHERE id = $1`), row.id); err != nil {
 			tx.Rollback()
@@ -339,7 +343,7 @@ func (r *AuditRepository) VerifyChain() (*uuid.UUID, error) {
 			break
 		}
 		want := computeEntryHash(key, cur, row.userID, row.projectID, row.action, row.environment, canonicalizeJSON(row.details), row.ipAddress)
-		if want != row.entryHash {
+		if !hmac.Equal([]byte(want), []byte(row.entryHash)) {
 			broken := row.id
 			return &broken, nil
 		}
@@ -354,7 +358,7 @@ func (r *AuditRepository) VerifyChain() (*uuid.UUID, error) {
 			return &broken, nil
 		}
 	}
-	if head != cur {
+	if !hmac.Equal([]byte(head), []byte(cur)) {
 		return nil, fmt.Errorf("audit head does not match chain")
 	}
 	return nil, nil

@@ -1,6 +1,6 @@
 """KeepSave Python SDK - Secure environment variable storage for AI Agents."""
 
-from keepsave.client import KeepSaveClient, KeepSaveError, CircuitBreakerOpenError
+from ._version import __version__
+from .client import CircuitBreakerOpenError, KeepSaveClient, KeepSaveError
 
-__version__ = "2.0.0"
-__all__ = ["KeepSaveClient", "KeepSaveError", "CircuitBreakerOpenError"]
+__all__ = ["KeepSaveClient", "KeepSaveError", "CircuitBreakerOpenError", "__version__"]

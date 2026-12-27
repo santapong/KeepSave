@@ -5,10 +5,10 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -121,6 +121,9 @@ func (p *VaultProvider) GetMasterKey(ctx context.Context) ([]byte, error) {
 
 	var lastErr error
 	for attempt := 1; attempt <= p.retry.maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("vault unwrap aborted after %d attempt(s): %w", attempt-1, err)
+		}
 		key, err := p.fetchOnce(ctx)
 		if err == nil {
 			return key, nil
@@ -132,7 +135,10 @@ func (p *VaultProvider) GetMasterKey(ctx context.Context) ([]byte, error) {
 		}
 		// No point sleeping after the final attempt or once the budget/context
 		// is spent.
-		if attempt == p.retry.maxAttempts || ctx.Err() != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("vault unwrap aborted after %d attempt(s): %w", attempt, err)
+		}
+		if attempt == p.retry.maxAttempts {
 			break
 		}
 
@@ -191,20 +197,39 @@ func (p *VaultProvider) fetchOnce(ctx context.Context) ([]byte, error) {
 	return key, nil
 }
 
-// backoff returns the delay before the given (1-based) attempt's retry:
-// exponential growth from baseDelay, capped at maxDelay, with full jitter to
-// avoid a thundering herd when many replicas boot against a recovering Vault.
-func (p *VaultProvider) backoff(attempt int) time.Duration {
-	d := p.retry.baseDelay << (attempt - 1)
-	if d <= 0 || d > p.retry.maxDelay {
-		d = p.retry.maxDelay
+// Saturate before doubling. Even an unusually large attempt or configured
+// duration cannot overflow time.Duration. Attempts are one-based.
+func (p *VaultProvider) backoffLimit(attempt int) time.Duration {
+	d, limit := p.retry.baseDelay, p.retry.maxDelay
+	if attempt < 1 || d <= 0 || limit <= 0 {
+		return 0
 	}
-	// Full jitter: random in [0, d]. crypto/rand avoids importing math/rand.
-	var b [8]byte
-	if _, err := rand.Read(b[:]); err == nil {
-		d = time.Duration(binary.BigEndian.Uint64(b[:]) % uint64(d+1))
+	if d >= limit {
+		return limit
+	}
+	for i := 1; i < attempt; i++ {
+		if d > limit/2 {
+			return limit
+		}
+		d *= 2
 	}
 	return d
+}
+
+// Full jitter in [0, d]. Compute the exclusive upper bound outside signed
+// duration arithmetic so the maximum representable duration remains valid.
+func (p *VaultProvider) backoff(attempt int) time.Duration {
+	d := p.backoffLimit(attempt)
+	if d == 0 {
+		return 0
+	}
+	upper := big.NewInt(int64(d))
+	upper.Add(upper, big.NewInt(1))
+	jitter, err := rand.Int(rand.Reader, upper)
+	if err != nil {
+		return d
+	}
+	return time.Duration(jitter.Int64())
 }
 
 func (p *VaultProvider) Rotate(_ context.Context) error { return ErrUnsupported }

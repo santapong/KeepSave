@@ -1,0 +1,127 @@
+/* Workload grants share the dashboard's existing Gargantua theme. */
+.ks-keys { display: grid; min-width: 0; gap: 18px; color: var(--cz-ink); font-size: 14px; }
+.ks-keys p, .ks-keys small { color: var(--cz-ink-mute); line-height: 1.6; }
+.ks-keys p { margin: 0; font-size: 13px; }
+.ks-keys h2, .ks-keys h3 { margin: 0; font-weight: 650; line-height: 1.35; }
+.ks-keys h2 { font-size: 20px; margin-bottom: 5px; }
+.ks-keys h3 { font-size: 17px; }
+.ks-key-top, .ks-key-actions, .ks-key-usage, .ks-key-tags, .ks-key-eyebrow, .ks-key-issued h3 {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+}
+.ks-key-top { justify-content: space-between; gap: 14px; }
+.ks-key-actions button, .ks-grant-review button { gap: 8px; }
+.ks-keys .cz-card { min-width: 0; overflow-wrap: anywhere; }
+.ks-keys .ks-grant { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); overflow: hidden; padding: 0; }
+.ks-grant form, .ks-grant-review { min-width: 0; padding: clamp(18px, 2.4vw, 32px); }
+.ks-grant form { display: flex; flex-direction: column; gap: 22px; }
+.ks-grant fieldset { margin: 0; min-width: 0; padding: 0; border: 0; }
+.ks-key-fields { display: grid; gap: 17px; }
+.ks-key-pair { display: grid; grid-template-columns: minmax(0,1.6fr) minmax(115px,1fr); gap: 12px; }
+.ks-grant label, .ks-grant legend { display: block; font-size: 13px; font-weight: 550; min-width: 0; }
+.ks-grant legend { margin-bottom: 8px; }
+.ks-grant input:not([type]), .ks-grant textarea, .ks-grant select {
+  margin-top: 7px; display: block; width: 100%; border: 1px solid var(--cz-rule);
+  background: var(--cz-void); color: var(--cz-ink); padding: 10px 12px; border-radius: 9px; font: inherit;
+}
+.ks-grant input:not([type]), .ks-grant select { height: 41px; }
+.ks-grant textarea { font-family: var(--font-mono, monospace); resize: vertical; min-height: 68px; }
+.ks-grant input:focus-visible, .ks-grant textarea:focus-visible, .ks-grant select:focus-visible { outline: 2px solid var(--cz-accent); outline-offset: 2px; }
+.ks-key-options > div { display: flex; flex-wrap: wrap; gap: 7px; }
+.ks-key-options label, .ks-grant .ks-key-confirm { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.ks-grant input[type="checkbox"], .ks-grant input[type="radio"] { accent-color: var(--cz-accent); width: 14px; height: 14px; flex: none; }
+.ks-key-options label { padding: 8px 11px; border-radius: 9px; border: 1px solid var(--cz-rule); color: var(--cz-ink-mute); }
+.ks-key-options label:has(:checked) { color: var(--cz-accent); border-color: color-mix(in srgb,var(--cz-accent) 53%,transparent); background: var(--ks-hover); }
+.ks-grant .ks-key-hint { margin-top: -9px; font-size: 12px; }
+.ks-grant .ks-key-confirm { align-items: start; line-height: 1.5; }
+.ks-key-confirm input { margin-top: 3px; }
+.ks-grant-review { display: flex; flex-direction: column; gap: 15px; border-left: 1px solid var(--cz-rule); background: linear-gradient(142deg,color-mix(in srgb,var(--cz-accent) 8%,var(--cz-panel)),var(--cz-panel)); }
+.ks-key-eyebrow, .ks-key-caption { color: var(--cz-accent); font-family: var(--font-mono,monospace); font-size: 11px; letter-spacing: .09em; text-transform: uppercase; }
+.ks-key-caption { display: block; color: var(--cz-ink-mute); margin-bottom: 5px; }
+.ks-key-tags { gap: 6px; max-height: 118px; overflow: auto; }
+.ks-key-tags code, .ks-key-help code, .ks-key-followup code { background: var(--cz-panel-1); color: var(--cz-ink); border: 1px solid var(--cz-rule); padding: 3px 7px; border-radius: 6px; font-size: 12px; overflow-wrap: anywhere; }
+.ks-key-matches ul { padding: 0; list-style: none; max-height: 206px; overflow: auto; margin: 8px 0 0; }
+.ks-key-matches li { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; border-top: 1px solid var(--cz-rule); padding: 10px 0; }
+.ks-key-matches code { font-size: 13px; overflow-wrap: anywhere; }
+.ks-key-matches li span { color: var(--cz-ink-mute); text-transform: uppercase; font-size: 11px; }
+.ks-keys .ks-key-warning { color: var(--cz-warn); font-size: 13px; }
+.ks-key-ok, .ks-key-issued h3 { color: var(--cz-go); }
+.ks-key-usage { color: var(--cz-ink-mute); font-size: 12px; }
+.ks-key-usage > span:first-of-type { font-weight: 650; color: var(--cz-ink); }
+.ks-key-usage svg { color: var(--cz-accent); }
+.ks-keys .ks-key-list { padding: 0; }
+.ks-key-list article { display: grid; grid-template-columns: minmax(165px,1.3fr) 1fr 1.1fr auto; padding: 18px 20px; align-items: center; gap: 18px; font-size: 13px; }
+.ks-key-list article + article { border-top: 1px solid var(--cz-rule); }
+.ks-key-title { display: grid; gap: 6px; }
+.ks-key-title strong { font-size: 15px; }
+.ks-keys small { display: block; font-size: 12px; }
+.ks-key-revoke { color: var(--cz-stop); gap: 6px; justify-self: start; }
+.ks-keys .ks-keys-empty, .ks-keys .ks-key-issued, .ks-keys .ks-key-followup { padding: 22px; display: grid; justify-items: start; gap: 12px; }
+.ks-keys .ks-keys-empty { justify-items: center; text-align: center; padding: 34px 20px; }
+.ks-keys-empty svg, .ks-key-help summary svg { color: var(--cz-accent); }
+.ks-key-followup ol { list-style: decimal; margin: 0; padding-left: 20px; display: grid; gap: 8px; font-size: 13px; line-height: 1.5; }
+.ks-key-issued .ks-key-actions, .ks-key-issued .cz-reveal { max-width: 100%; min-width: 0; }
+.ks-key-issued .cz-reveal { overflow-wrap: anywhere; white-space: normal; }
+.ks-key-help { font-size: 13px; color: var(--cz-ink-mute); overflow-wrap: anywhere; }
+.ks-key-help summary { cursor: pointer; color: var(--cz-ink); }
+.ks-key-help summary svg { display: inline-block; vertical-align: text-bottom; margin: 0 4px; }
+.ks-key-help p { margin: 10px 0; }
+@media (max-width: 1050px) {
+  .ks-keys .ks-grant { grid-template-columns: minmax(0,1fr); }
+  .ks-grant-review { border: 0; border-top: 1px solid var(--cz-rule); }
+  .ks-key-list article { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+}
+@media (max-width: 580px) {
+  .ks-key-pair, .ks-key-list article { grid-template-columns: minmax(0,1fr); }
+  .ks-keys { gap: 14px; }
+  .ks-key-list article { gap: 12px; }
+}
+
+.ks-keys .ks-grant-stage {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -.025em;
+  scroll-margin-top: 24px;
+}
+.ks-grant-stage span {
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  border-radius: 50%;
+  color: var(--cz-accent-hi);
+  background: var(--cz-accent-bg);
+  font: 600 13px var(--font-mono);
+}
+.ks-keys .ks-grant { border-radius: 16px; }
+.ks-grant-review { gap: 19px; }
+.ks-grant-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.ks-grant-facts strong { font-size: 17px; font-weight: 550; }
+.ks-grant-facts small { font-size: 13px; margin-bottom: 4px; }
+.ks-grant-review time { color: var(--cz-ink); }
+.ks-keys .ks-preview-prompt { display: flex; align-items: center; gap: 14px; border-radius: 12px; padding: 17px; background: var(--ks-soft); }
+.ks-preview-prompt svg { color: var(--cz-accent); flex: none; }
+.ks-grant-review .ks-key-matches { background: var(--cz-void); padding: 16px 16px 6px; border-radius: 12px; border: 1px solid var(--cz-rule); }
+.ks-key-matches strong { font-size: 14px; font-weight: 600; }
+.ks-key-matches li span { color: var(--cz-ink-mute); font-size: 12px; }
+.ks-key-confirm input { margin-top: 2px; }
+.ks-key-actions button, .ks-grant-review button { min-height: 42px; border-radius: 10px; }
+.ks-keys .ks-reported { display: inline-flex; align-items: center; gap: 6px; }
+.ks-key-list .ks-key-title > div:empty { display: none; }
+.ks-key-list .ks-key-title > strong { font-size: 16px; }
+.ks-keys .ks-key-usage { gap: 9px; margin: 1px 0; font-size: 13px; }
+@media (max-width:580px) {
+  .ks-key-actions { width: 100%; }
+  .ks-key-actions button { flex: 1 1 auto; min-height: 44px; }
+  .ks-key-top .ks-key-actions button:first-child { flex: 0 0 44px; padding-inline: 0; }
+  .ks-grant-review button, .ks-keys .ks-key-list .ks-key-revoke { min-height: 44px; width: 100%; }
+  .ks-grant input:not([type]), .ks-grant textarea, .ks-grant select { font-size: 16px; }
+  .ks-key-options > div { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .ks-key-options label { padding: 8px; gap: 6px; min-height: 44px; }
+  .ks-key-options label:nth-child(3):last-child { grid-column: 1/-1; }
+  .ks-key-options input:disabled + span { opacity: .8; }
+  .ks-keys .ks-grant-stage { font-size: 16px; }
+  .ks-grant-review { padding: 18px; }
+}

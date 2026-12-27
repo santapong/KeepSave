@@ -1,4 +1,4 @@
-import type { Capabilities, Session, Revision, Record as VaultRecord, Bundle, Verification, RestorePreview, RestoreSelection, RestoredRecords } from './coreTypes';
+import type { KeySafety, KeyPreview, BatchRequest, BatchResponse, Capabilities, Session, Revision, Record as VaultRecord, Bundle, Verification, RestorePreview, RestoreSelection, RestoredRecords } from './coreTypes';
 import type {
   AuthResponse,
   Project,
@@ -61,8 +61,16 @@ export function invalidateBrowserSession(): void {
 }
 
 export type AccountSession = Session;
-export const getAccountSessions = () => request<{ sessions: AccountSession[] }>('/account/sessions');
-export const revokeAccountSession = (id: string) => request<void>(`/account/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+export const getAccountSessions = () => request<{ sessions: AccountSession[] }>('/account/sessions', {
+  cache: 'no-store', redirect: 'error',
+});
+export async function revokeAccountSession(id: string): Promise<void> {
+  // request() returns undefined only for the documented 204 acknowledgement.
+  const result = await request<unknown>(`/account/sessions/${encodeURIComponent(id)}`, {
+    method: 'DELETE', cache: 'no-store', redirect: 'error',
+  });
+  if (result !== undefined) throw new Error('Session revocation could not be confirmed.');
+}
 export async function logoutCurrentSession(): Promise<void> {
   const startedToken = getAuthToken();
   await request<void>('/auth/logout', { method: 'POST' });
@@ -72,23 +80,16 @@ export async function logoutCurrentSession(): Promise<void> {
 /** Legacy keys that may have been used by older builds. Kept narrow on purpose. */
 const LEGACY_JWT_KEYS = ['jwt', 'auth_token'] as const;
 
-/**
- * The store backing the JWT. `sessionStorage` when available; falls back to
- * `localStorage` only if sessionStorage is unavailable (e.g. some privacy
- * modes), and finally to a no-op so SSR/tests never crash.
- */
+// Never fall back to origin-wide storage for a new session. An embedded
+// browser that blocks tab storage can retain a session only for this page.
+let pageToken: string | null = null;
+
 function tokenStore(): Storage | null {
   try {
-    if (typeof sessionStorage !== 'undefined') return sessionStorage;
+    return typeof sessionStorage === 'undefined' ? null : sessionStorage;
   } catch {
-    // sessionStorage access can throw in sandboxed iframes.
+    return null;
   }
-  try {
-    if (typeof localStorage !== 'undefined') return localStorage;
-  } catch {
-    // ignore
-  }
-  return null;
 }
 
 /**
@@ -97,6 +98,9 @@ function tokenStore(): Storage | null {
  * Idempotent. Call once at app boot.
  */
 export function migrateLegacyJWTKey(): void {
+  // Older dashboards saved a separate origin-wide profile. It cannot be
+  // reliably paired with this tab's token and is no longer used.
+  try { localStorage.removeItem('keepsave_user'); } catch { /* Optional. */ }
   const session = tokenStore();
   if (!session) return;
 
@@ -115,21 +119,20 @@ export function migrateLegacyJWTKey(): void {
     // ignore storage access errors
   }
 
-  // 2. If we already have a canonical token, just clean up legacy stragglers.
-  if (session.getItem(JWT_STORAGE_KEY)) {
-    clearLegacyKeys();
-    return;
-  }
-
-  // 3. Otherwise promote the first legacy token we find (from either store).
-  for (const legacy of LEGACY_JWT_KEYS) {
-    const value = readFromAnyStore(legacy);
-    if (value) {
-      session.setItem(JWT_STORAGE_KEY, value);
+  try {
+    if (session.getItem(JWT_STORAGE_KEY)) {
       clearLegacyKeys();
       return;
     }
-  }
+    for (const legacy of LEGACY_JWT_KEYS) {
+      const value = readFromAnyStore(legacy);
+      if (value) {
+        session.setItem(JWT_STORAGE_KEY, value);
+        clearLegacyKeys();
+        return;
+      }
+    }
+  } catch { /* Keep any legacy token intact if storage is inaccessible. */ }
 }
 
 function readFromAnyStore(key: string): string | null {
@@ -165,45 +168,63 @@ function clearLegacyKeys(): void {
 }
 
 function getToken(): string | null {
-  return tokenStore()?.getItem(JWT_STORAGE_KEY) ?? null;
+  if (pageToken) return pageToken;
+  try { return tokenStore()?.getItem(JWT_STORAGE_KEY) ?? null; }
+  catch { return null; }
 }
 
-/** Public accessor for the current auth token (read from sessionStorage). */
 export function getAuthToken(): string | null {
   return getToken();
 }
 
 export function setToken(token: string): void {
   if (getToken() !== token) clearProviderProofs();
-  tokenStore()?.setItem(JWT_STORAGE_KEY, token);
-}
-
-export function clearToken(): void {
-  clearProviderProofs();
-  tokenStore()?.removeItem(JWT_STORAGE_KEY);
-}
-
-function parseJWTExpiry(token: string): number | null {
-  try {
-    const payload = JSON.parse(atob(token.split('.')[1]));
-    return payload.exp ?? null;
-  } catch {
-    return null;
+  const store = tokenStore();
+  if (store) {
+    // A failed replacement must not leave a second account active in memory.
+    store.setItem(JWT_STORAGE_KEY, token);
+    pageToken = null;
+  } else {
+    pageToken = token;
   }
 }
 
-export function isAuthenticated(): boolean {
-  const token = getToken();
-  if (!token) return false;
-  const exp = parseJWTExpiry(token);
-  if (exp === null) return false;
-  // Consider expired if less than 60 seconds remaining
-  return exp > Date.now() / 1000 + 60;
+export function clearToken(): void {
+  pageToken = null;
+  clearProviderProofs();
+  try { tokenStore()?.removeItem(JWT_STORAGE_KEY); } catch { /* Storage may be disabled. */ }
 }
+
+// UI hints only. Every access decision and token check belongs to the API.
+function sessionHints() {
+  const token = getToken();
+  if (!token) return null;
+  try {
+    const segment = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const bytes = Uint8Array.from(atob(segment), ch => ch.charCodeAt(0));
+    const payload = JSON.parse(new TextDecoder().decode(bytes));
+    if (typeof payload?.exp !== 'number' || !Number.isFinite(payload.exp) ||
+        payload.exp <= Date.now() / 1000 + 60) return null;
+    return payload;
+  } catch { return null; }
+}
+
+export function sessionProfile(): { id: string; email: string } | null {
+  const hints = sessionHints();
+  if (typeof hints?.user_id !== 'string' || typeof hints.email !== 'string') return null;
+  return { id: hints.user_id, email: hints.email };
+}
+
+export function isAuthenticated(): boolean {
+  return sessionHints() !== null;
+}
+
+const unconfirmedWrite = 'Could not confirm the save. Reload the secret and check its revision before trying again.';
 
 export async function request<T>(
   path: string,
-  options: RequestInit = {}
+  options: RequestInit = {},
+  operation?: 'secret-write' | 'secret-delete' | 'key-create' | 'key-revoke' | { expect: number }
 ): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -211,27 +232,61 @@ export async function request<T>(
   };
 
   const token = getToken();
-  if (token) {
+  const passwordExchange = path === '/auth/login' || path === '/auth/register';
+  if (token && !passwordExchange) {
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const response = await fetch(`${BASE_URL}${path}`, {
-    ...options,
-    headers,
-  });
+  const writingSecret = operation === 'secret-write';
+  let response: Response;
+  try {
+    response = await fetch(`${BASE_URL}${path}`, {
+      ...options,
+      headers,
+      ...(writingSecret || passwordExchange ? { redirect: 'error', cache: 'no-store' } : {}),
+      ...(passwordExchange ? { referrerPolicy: 'no-referrer' } : {}),
+    });
+  } catch (error) {
+    if (writingSecret) throw new Error(unconfirmedWrite);
+    if (operation === 'secret-delete') throw new Error('Could not confirm deletion. Reload the secret before trying again.');
+    throw error;
+  }
 
   if (getToken() !== token) throw new Error('Your account changed. Reload before continuing.');
 
+  if (response.ok && ((operation === 'key-create' && response.status !== 201) ||
+    (operation === 'key-revoke' && response.status !== 204))) {
+    throw new Error('Could not confirm the API key change. Refresh before trying again.');
+  }
+  if (response.ok && typeof operation === 'object' && response.status !== operation.expect) {
+    throw new Error('Unexpected response. Refresh before trying again.');
+  }
+  if (operation === 'secret-delete') {
+    if (response.status === 409) throw new Error('This secret changed. Reload and review its latest revision before deleting.');
+    if (response.status >= 500 || (response.ok && response.status !== 204)) {
+      throw new Error('Could not confirm deletion. Reload the secret before trying again.');
+    }
+  }
+  if (writingSecret && response.status === 409) {
+    throw new Error('This secret changed. Reload its latest revision before saving again.');
+  }
+  if (writingSecret && (response.status >= 500 ||
+    (response.ok && response.status !== (options.method === 'POST' ? 201 : 200)))) {
+    throw new Error(unconfirmedWrite);
+  }
   if (response.status === 204) {
     return undefined as T;
   }
 
-  if (response.status === 401 && !['/auth/login', '/auth/register'].includes(path)) {
+  if (response.status === 401 && !passwordExchange) {
     if (getToken() === token) invalidateBrowserSession();
     throw new Error('Session expired. Please log in again.');
   }
 
-  const data = await response.json();
+  const data = await response.json().catch((error: unknown) => {
+    if (writingSecret) throw new Error(unconfirmedWrite);
+    throw error;
+  });
   if (getToken() !== token) throw new Error('Your account changed. Reload before continuing.');
   if (!response.ok) {
     const errorMessage =
@@ -241,22 +296,31 @@ export async function request<T>(
     throw new Error(errorMessage || `Request failed with status ${response.status}`);
   }
 
+  if (writingSecret && !data?.secret?.id) throw new Error(unconfirmedWrite);
   return data;
 }
 
 // Auth
-export async function register(email: string, password: string): Promise<AuthResponse> {
-  return request<AuthResponse>('/auth/register', {
-    method: 'POST',
-    body: JSON.stringify({ email, password }),
-  });
+async function passwordSession(
+  path: '/auth/register' | '/auth/login', email: string, password: string, signal?: AbortSignal,
+): Promise<AuthResponse> {
+  const data = await request<AuthResponse>(path, {
+    method: 'POST', signal, body: JSON.stringify({ email, password }),
+  }, { expect: path === '/auth/login' ? 200 : 201 });
+  if (typeof data?.token !== 'string' || !data.token.trim() ||
+    typeof data.user?.id !== 'string' || !data.user.id.trim() ||
+    typeof data.user.email !== 'string' || !data.user.email.trim()) {
+    throw new Error('Invalid session response. Sign in again.');
+  }
+  return data;
 }
 
-export async function login(email: string, password: string): Promise<AuthResponse> {
-  return request<AuthResponse>('/auth/login', {
-    method: 'POST',
-    body: JSON.stringify({ email, password }),
-  });
+export function register(email: string, password: string, signal?: AbortSignal): Promise<AuthResponse> {
+  return passwordSession('/auth/register', email, password, signal);
+}
+
+export function login(email: string, password: string, signal?: AbortSignal): Promise<AuthResponse> {
+  return passwordSession('/auth/login', email, password, signal);
 }
 
 // Projects
@@ -304,10 +368,10 @@ export async function createSecret(
   value: string,
   environment: string
 ): Promise<Secret> {
-  const data = await request<{ secret: Secret }>(`/projects/${projectId}/secrets`, {
+  const data = await request<{ secret: Secret }>(`/projects/${encodeURIComponent(projectId)}/secrets`, {
     method: 'POST',
     body: JSON.stringify({ key, value, environment }),
-  });
+  }, 'secret-write');
   return data.secret;
 }
 
@@ -317,18 +381,28 @@ export async function updateSecret(
   value: string,
   expectedRevision?: number
 ): Promise<Secret> {
+  if (expectedRevision !== undefined && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) {
+    throw new RangeError('Invalid revision. Reload the secret before saving.');
+  }
   const data = await request<{ secret: Secret }>(
-    `/projects/${projectId}/secrets/${secretId}`,
+    `/projects/${encodeURIComponent(projectId)}/secrets/${encodeURIComponent(secretId)}`,
     {
       method: 'PUT',
       body: JSON.stringify({ value, ...(expectedRevision === undefined ? {} : { expected_revision: expectedRevision }) }),
-    }
+    },
+    'secret-write'
   );
   return data.secret;
 }
 
-export async function deleteSecret(projectId: string, secretId: string): Promise<void> {
-  await request(`/projects/${projectId}/secrets/${secretId}`, { method: 'DELETE' });
+export async function deleteSecret(projectId: string, secretId: string, revision?: number): Promise<void> {
+  if (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 1)) {
+    throw new Error('Invalid secret revision. Reload before deleting.');
+  }
+  const query = revision === undefined ? '' : '?expected_revision=' + revision;
+  await request(`/projects/${encodeURIComponent(projectId)}/secrets/${encodeURIComponent(secretId)}${query}`, {
+    method: 'DELETE', cache: 'no-store', redirect: 'error',
+  }, 'secret-delete');
 }
 
 // Promotions
@@ -418,29 +492,44 @@ export async function listAuditLog(projectId: string, limit = 50): Promise<Audit
 
 // API Keys
 export async function listAPIKeys(): Promise<APIKey[]> {
-  const data = await request<{ api_keys: APIKey[] }>('/api-keys');
+  const data = await request<{ api_keys: APIKey[] }>('/api-keys', { cache: 'no-store', redirect: 'error' });
   return data.api_keys;
+}
+
+export type { KeyPreview, KeySafety } from './coreTypes';
+
+export function previewAPIKey(projectId: string, scopes: string[], environment?: string): Promise<KeyPreview> {
+  return request('/api-keys/preview', {
+    method: 'POST', cache: 'no-store', redirect: 'error',
+    body: JSON.stringify({ project_id: projectId, scopes, environment }),
+  });
+}
+
+export function getKeySafety(projectId: string): Promise<KeySafety> {
+  return request(`/projects/${encodeURIComponent(projectId)}/key-safety`, { cache: 'no-store', redirect: 'error' });
 }
 
 export async function createAPIKey(
   name: string,
   projectId: string,
   scopes: string[],
-  environment?: string
+  environment?: string,
+  expiresAt?: string
 ): Promise<{ api_key: APIKey; raw_key: string }> {
   return request('/api-keys', {
-    method: 'POST',
+    method: 'POST', cache: 'no-store', redirect: 'error',
     body: JSON.stringify({
       name,
       project_id: projectId,
       scopes,
       environment,
+      expires_at: expiresAt,
     }),
-  });
+  }, 'key-create');
 }
 
 export async function deleteAPIKey(id: string): Promise<void> {
-  await request(`/api-keys/${id}`, { method: 'DELETE' });
+  await request(`/api-keys/${encodeURIComponent(id)}`, { method: 'DELETE', cache: 'no-store', redirect: 'error' }, 'key-revoke');
 }
 
 // User lookup
@@ -568,10 +657,12 @@ export async function applyTemplate(
 }
 
 // Import/Export .env
-export async function exportEnv(projectId: string, environment: string): Promise<string> {
+export async function exportEnv(projectId: string, environment: string, signal?: AbortSignal): Promise<string> {
   const data = await request<{ content: string }>(
-    `/projects/${projectId}/env-export?environment=${environment}`
+    `/projects/${encodeURIComponent(projectId)}/env-export?environment=${encodeURIComponent(environment)}`,
+    { cache: 'no-store', redirect: 'error', signal }, { expect: 200 }
   );
+  if (typeof data?.content !== 'string') throw new Error('Invalid export response.');
   return data.content;
 }
 
@@ -928,7 +1019,7 @@ export async function createApplication(
   const data = await request<{ application: DashboardApplication }>('/applications', {
     method: 'POST',
     body: JSON.stringify({ name, url, description, icon, category }),
-  });
+  }, { expect: 201 });
   return data.application;
 }
 
@@ -943,18 +1034,19 @@ export async function updateApplication(
   const data = await request<{ application: DashboardApplication }>(`/applications/${id}`, {
     method: 'PUT',
     body: JSON.stringify({ name, url, description, icon, category }),
-  });
+  }, { expect: 200 });
   return data.application;
 }
 
 export async function deleteApplication(id: string): Promise<void> {
-  await request(`/applications/${id}`, { method: 'DELETE' });
+  await request(`/applications/${id}`, { method: 'DELETE' }, { expect: 204 });
 }
 
 export async function toggleApplicationFavorite(id: string): Promise<boolean> {
   const data = await request<{ is_favorite: boolean }>(`/applications/${id}/favorite`, {
     method: 'POST',
-  });
+  }, { expect: 200 });
+  if (typeof data?.is_favorite !== 'boolean') throw new Error('Unexpected favorite state.');
   return data.is_favorite;
 }
 
@@ -1015,6 +1107,23 @@ export async function deleteAccessPolicy(projectId: string, policyId: string): P
 
 
 // Reliable vault metadata and encrypted recovery contracts are generated from core OpenAPI.
+// Value reads are explicit and audited. Loading a history panel must never
+// fetch the values behind the displayed revisions.
+export function readSecretBatch(project: string, { environment, keys }: BatchRequest): Promise<BatchResponse> {
+  return request<BatchResponse>(`/projects/${encodeURIComponent(project)}/secrets/batch`, {
+    method: 'POST',
+    body: JSON.stringify({ environment, keys }),
+    cache: 'no-store',
+    redirect: 'error',
+  });
+}
+
+export async function readSecretVersion(project: string, secret: string, revision: number): Promise<VaultRecord> {
+  if (!Number.isSafeInteger(revision) || revision < 1) throw new RangeError('Invalid revision number');
+  const path = `/projects/${encodeURIComponent(project)}/secrets/${encodeURIComponent(secret)}/versions/${revision}`;
+  return request<VaultRecord>(path, { method: 'GET', cache: 'no-store', redirect: 'error' });
+}
+
 export const getCapabilities = () => request<Capabilities>('/capabilities');
 export const listSecretHistory = (project: string, secret: string) => request<Revision[]>(`/projects/${encodeURIComponent(project)}/secrets/${encodeURIComponent(secret)}/versions`);
 export const restoreSecretVersion = (project: string, secret: string, revision: number, expected: number) => request<VaultRecord>(`/projects/${encodeURIComponent(project)}/secrets/${encodeURIComponent(secret)}/versions/${revision}/restore`, { method: 'POST', body: JSON.stringify({ expected_current_revision: expected }) });

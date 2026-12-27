@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net/http"
-	"strings"
 	"time"
 )
 
@@ -21,12 +19,7 @@ func (c *CLI) cmdDoctor(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(c.apiURL, "/")+"/api/v1/operator/readiness", nil)
-	if err != nil {
-		return fmt.Errorf("invalid application URL")
-	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	res, err := c.client.Do(req)
+	res, err := c.sendDirect(ctx, endpoint{op: opDoctor}, nil)
 	if err != nil {
 		return fmt.Errorf("readiness endpoint unavailable")
 	}

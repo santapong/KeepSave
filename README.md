@@ -4,7 +4,7 @@
 
 [![Release](https://img.shields.io/github/v/release/santapong/KeepSave?style=flat-square&color=f4bf76&labelColor=08090d)](https://github.com/santapong/KeepSave/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/santapong/KeepSave/ci.yml?branch=develop&style=flat-square&label=CI&color=4fe3b8&labelColor=0b0a12)](https://github.com/santapong/KeepSave/actions)
-[![Go](https://img.shields.io/badge/Go-1.27.1-00ADD8?style=flat-square&labelColor=0b0a12)](https://go.dev)
+[![Go](https://img.shields.io/badge/Go-1.27.5-00ADD8?style=flat-square&labelColor=0b0a12)](https://go.dev)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&labelColor=0b0a12)](https://react.dev)
 [![License](https://img.shields.io/badge/license-MIT-b77840?style=flat-square&labelColor=0b0a12)](#license)
 
@@ -36,6 +36,18 @@ changes remain on the integration line. See the
 [scoped release notes](docs/releases/landing-v2026.10.25.md) for evidence and limits.
 `app.keepsave.draveniq.dev` is the intended application origin; this backend work
 has not deployed it.
+
+The [Rust backend migration](backend-rust/README.md) includes the public widget bootstrap, API document and health probes. Local opt-ins add project and session lists, session revocation, logout, project detail, secret revision metadata and audited current, batch and historical value reads. The [0.1.0 Rust review candidate](docs/releases/rust-secret-writes-0.1.0.md) also supports encrypted secret creation and updates behind a separate switch. Go retains credential issuance, deletion, restore, key rotation and promotion.
+
+## Workload safety release candidate
+
+The [review guide](docs/releases/workload-safety-0.1.0.md) describes the current dashboard, rollout checks and remaining production decisions. The candidate also adds PostgreSQL migration 035 for the private application directory. Project cards link directly to **API keys**, which does not retrieve current secret values. Use the exact commit and checksum in the archive to identify a build.
+
+## Connect a workload in this review build
+
+Open **Project → API Keys → Create API Key**. Start with Alpha, read-only access and a 24-hour lifetime. Enter exact names or a prefix and preview the matched names before issuing. Save the one-time credential in the workload's private runtime store. The optional job report describes what the workload observed. Storage key rotation, vault access revocation and provider credential replacement are separate operations.
+
+See [workload setup, guarded Python updates and upgrade checks](docs/design/2026-12-27-workload-safety/README.md). This work preserves the existing AES-256-GCM envelope. The PostgreSQL writer now requires migration 034. Review the preflight before enabling it.
 
 ## Developer guides and interface checks
 
@@ -183,7 +195,7 @@ and historical evidence.
 ## Local development
 
 **Prerequisites:** Docker and Docker Compose. CI and container builds pin Go
-**1.27.1** and Node.js **24.21.0**. The Go module minimum is now 1.26.0.
+**1.27.5** and Node.js **24.21.0**. The Go module minimum is now 1.26.0.
 
 ```bash
 git clone https://github.com/santapong/KeepSave.git

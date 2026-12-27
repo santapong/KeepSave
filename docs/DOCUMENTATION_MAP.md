@@ -7,7 +7,7 @@ Current entry points are in [the hub](README.md) and [status](STATUS.md).
 Historical bodies and dated execution evidence remain distinct from current
 source explanations. Retained client examples may still need repair/qualification.
 
-**201 documents.** Regenerate with `python3 scripts/check_docs.py --write-map`.
+**207 documents.** Regenerate with `python3 scripts/check_docs.py --write-map`.
 Validate with `python3 scripts/check_docs.py`. The checker reports unresolved
 historical/vendored links separately; it does not imply those old examples work.
 
@@ -36,6 +36,7 @@ historical/vendored links separately; it does not imply those old examples work.
 | [CLAUDE.md](../CLAUDE.md) | Governing development rules |
 | [README.md](../README.md) | Current product / operator guide |
 | [Roadmap.md](../Roadmap.md) | Current product / operator guide |
+| [backend-rust/README.md](../backend-rust/README.md) | Current product / operator guide |
 | [backend/internal/runs/README.md](../backend/internal/runs/README.md) | Source / client / fixture guide |
 | [backend/migrations/README.md](../backend/migrations/README.md) | Source / client / fixture guide |
 | [deploy/runner/README.md](../deploy/runner/README.md) | Current product / operator guide |
@@ -100,6 +101,7 @@ historical/vendored links separately; it does not imply those old examples work.
 | [docs/adr/0027-self-hosted-team-topology.md](adr/0027-self-hosted-team-topology.md) | Decision record / governance |
 | [docs/adr/0028-core-identity-and-vault-release.md](adr/0028-core-identity-and-vault-release.md) | Decision record / governance |
 | [docs/adr/0029-harness-neutral-platform.md](adr/0029-harness-neutral-platform.md) | Decision record / governance |
+| [docs/adr/0030-incremental-rust-backend.md](adr/0030-incremental-rust-backend.md) | Decision record / governance |
 | [docs/adr/README.md](adr/README.md) | Decision record / governance |
 | [docs/archive/DEPLOY_VERCEL_LEGACY.md](archive/DEPLOY_VERCEL_LEGACY.md) | Historical observation / research |
 | [docs/archive/EMBED_ORIGIN_LEGACY.md](archive/EMBED_ORIGIN_LEGACY.md) | Historical observation / research |
@@ -145,13 +147,16 @@ historical/vendored links separately; it does not imply those old examples work.
 | [docs/design/2026-10-02-product-roadmap/README.md](design/2026-10-02-product-roadmap/README.md) | Dated plan / implementation / publication |
 | [docs/design/2026-10-02-product-roadmap/RESEARCH.md](design/2026-10-02-product-roadmap/RESEARCH.md) | Dated plan / implementation / publication |
 | [docs/design/2026-10-24-gargantua/README.md](design/2026-10-24-gargantua/README.md) | Dated plan / implementation / publication |
+| [docs/design/2026-12-27-workload-safety/README.md](design/2026-12-27-workload-safety/README.md) | Dated plan / implementation / publication |
 | [docs/design/BLACK_HOLE_LANDING.md](design/BLACK_HOLE_LANDING.md) | Dated plan / implementation / publication |
 | [docs/grovernance_integration.md](grovernance_integration.md) | Historical observation / research |
 | [docs/medqcnn_integration.md](medqcnn_integration.md) | Historical observation / research |
 | [docs/nexus_integration.md](nexus_integration.md) | Historical observation / research |
 | [docs/releases/2026-10-03-source-publication.md](releases/2026-10-03-source-publication.md) | Dated plan / implementation / publication |
 | [docs/releases/landing-v2026.10.25.md](releases/landing-v2026.10.25.md) | Dated plan / implementation / publication |
+| [docs/releases/rust-secret-writes-0.1.0.md](releases/rust-secret-writes-0.1.0.md) | Dated plan / implementation / publication |
 | [docs/releases/v1.4.0-rc.1.md](releases/v1.4.0-rc.1.md) | Dated plan / implementation / publication |
+| [docs/releases/workload-safety-0.1.0.md](releases/workload-safety-0.1.0.md) | Dated plan / implementation / publication |
 | [docs/research/BACKEND_NEXT_2026-09-28.md](research/BACKEND_NEXT_2026-09-28.md) | Historical observation / research |
 | [docs/research/BACKLOG.md](research/BACKLOG.md) | Historical observation / research |
 | [docs/research/BEYOND.md](research/BEYOND.md) | Historical observation / research |
@@ -203,6 +208,7 @@ historical/vendored links separately; it does not imply those old examples work.
 | [docs/validation/2026-10-02-harness-neutral-platform/OPERATIONS.md](validation/2026-10-02-harness-neutral-platform/OPERATIONS.md) | Dated executed evidence |
 | [docs/validation/2026-10-04-documentation/README.md](validation/2026-10-04-documentation/README.md) | Dated executed evidence |
 | [docs/validation/2026-10-25-documentation-ux/README.md](validation/2026-10-25-documentation-ux/README.md) | Dated executed evidence |
+| [docs/validation/2026-12-26-account-sessions/README.md](validation/2026-12-26-account-sessions/README.md) | Dated executed evidence |
 | [frontend/public/images/providers/README.md](../frontend/public/images/providers/README.md) | Source / client / fixture guide |
 | [frontend/src/embed/INTEGRATION.md](../frontend/src/embed/INTEGRATION.md) | Source / client / fixture guide |
 | [integrations/github-action/README.md](../integrations/github-action/README.md) | Source / client / fixture guide |

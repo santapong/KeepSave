@@ -17,14 +17,15 @@ publishing and the disabled signing scaffold have explicit extra permissions.
 |---|---|---|
 | Documentation and diagrams | `contents: read` | Python standard-library `check_docs.py`: document map, local links/fences, SVG structure and deterministic generator |
 | PostgreSQL contracts, backend lint/test/build, SDK tests | `contents: read` | Synthetic test databases, vet/race/shuffle/fuzz/coverage, binaries and local SDK contracts |
-| Frontend type/test/audit/build | `contents: read` | Pinned lockfile install, generated-type check, unit tests, high-level npm audit and app/widget build |
+| Frontend type/test/audit/build | `contents: read` | Pinned lockfile install, ESLint, generated-type check, unit tests, high-level npm audit, app/widget and isolated landing builds |
 | govulncheck | `contents: read` | Blocking reachable-vulnerability command and report artifact |
-| gosec and CodeQL | `contents: read`, `security-events: write` | SARIF/security publishing; gosec uses `-no-fail` and is not a clean-finding gate |
+| gosec and CodeQL | `contents: read`, `security-events: write` | SARIF/security publishing. gosec findings stay advisory. Package errors, analyzer panics and incomplete reports block CI. |
 | Docker build/Trivy/SBOM | `contents: read`, `security-events: write` | Local images, HIGH/CRITICAL Trivy gate with `ignore-unfixed: true`, security results and SBOM artifacts |
 | Cosign scaffold | `contents: read`, `packages: write`, `id-token: write` | **Disabled with `if: false`**; no signed/pushed-image/provenance claim |
+| Rust API compatibility | `contents: read` | Live HTTP comparisons on isolated Go and Rust fixtures using the optimized Rust binary |
 | Robot API acceptance | `contents: read` | **Dry-run parsing**, not live HTTP/browser acceptance |
 
-Actions are pinned to full commit SHAs. The initial runtime pins are Go **1.27.1**
+Actions are pinned to full commit SHAs. The default CI runtime pins are Go **1.27.5**
 and Node **24.21.0**, with Trivy **0.74.0** and govulncheck **1.8.0**. Record actual
 built image digests and scan database dates in the acceptance receipt; a pinned
 installer does not prove a fresh vulnerability database or a clean image.
@@ -34,6 +35,14 @@ DSN. Do not expose production secrets through test databases, artifacts, shell
 arguments or logs. Synthetic `MASTER_KEY`, `JWT_SECRET` or `DATABASE_URL` names
 in a test configuration are not production access. Real providers, SMTP, Transit,
 GitHub and native harness qualification use separately authorized exercises.
+
+## Analyzer reliability
+
+PR 119 updates the CodeQL analysis and SARIF steps together to [v4.39.7](https://github.com/github/codeql-action/releases/tag/v4.39.7), pinned by its commit. The previous action emitted invalid pull-request diff ranges for both languages. Keep both analyses enabled. Run gosec v2.31.0 from the backend module with the project Go toolchain. The [completion check](../scripts/check_gosec.py) inspects diagnostics, package errors, source statistics and SARIF counts without printing source snippets. Issue locations are relative to the checkout. Validate both Trivy reports independently. For comparison with `develop`, combine them into one SARIF run under its existing `trivy` category. Keep every finding, its location and its source image metadata. Rebuild the rule indices against the combined rule table. On a partial failure, publish only validated inputs under separate `trivy-backend` and `trivy-frontend` categories so a partial report cannot replace the complete baseline. Verify the gosec statistics against both output formats. Each image report must come from a fresh job directory and name the exact image ID returned by the local Docker daemon. A failed validator blocks its own upload. A valid image report with findings is still published even if its peer is missing or rejected. The [image summary](../scripts/check_image_reports.py) lists advisory identifiers without disclosing matched snippets. The HIGH and CRITICAL gate remains enabled for both images. The pinned Trivy action [includes every severity by default when writing SARIF](https://github.com/aquasecurity/trivy-action/blob/57a97c7e7821a5776cebc9bb87c984fa69cba8f1/entrypoint.sh). Preserve this stricter behavior for fixable findings and keep secret scanning enabled.
+
+The optional Rust API is packaged separately. [Scan its lockfile](../scripts/check-rust-dependencies.sh) using the same pinned Trivy binary, including development dependencies. Require an exact match of every package name and version with Cargo.lock, including duplicate names at different versions. Block medium or higher findings. Only the resolver inputs are copied into the scanner's temporary directory.
+
+After changing a runtime digest, verify the image user, configuration and both reports. The server runs static binaries as 65532 on [distroless Debian 13](https://github.com/GoogleContainerTools/distroless). The dashboard uses the [maintained unprivileged NGINX registry](https://github.com/nginx/docker-nginx-unprivileged), user 101 and local static assets. The [gateway test](../scripts/test-helm-routing.sh) uses Helm 3.22.2 with its published archive digest to render the release-specific Service name and exercise each proxy configuration. Its configuration test runs without network access and with a read-only root filesystem. A passing scan covers the built images and the current database. It cannot qualify a deployment or sign an image.
 
 ## Repository review and protection
 

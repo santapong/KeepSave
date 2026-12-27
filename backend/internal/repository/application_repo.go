@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"time"
@@ -11,18 +12,33 @@ import (
 
 type ApplicationRepository struct {
 	db      *sql.DB
+	q       dbtx
 	dialect Dialect
 }
 
 func NewApplicationRepository(db *sql.DB, dialect Dialect) *ApplicationRepository {
-	return &ApplicationRepository{db: db, dialect: dialect}
+	return &ApplicationRepository{db: db, q: db, dialect: dialect}
+}
+
+func (r *ApplicationRepository) Dialect() Dialect { return r.dialect }
+
+// RequireActiveSessionTx rechecks stored expiry using wall time after waits.
+func (r *ApplicationRepository) RequireActiveSessionTx(ctx context.Context, tx *sql.Tx, owner, sid uuid.UUID) error {
+	return NewSessionRepository(r.db, r.dialect).LockActiveTx(ctx, tx, owner, sid, false)
+}
+
+// WithTx keeps the owner-scoped operation, readback and both receipts on the same connection.
+func (r *ApplicationRepository) WithTx(fn func(*sql.Tx, *ApplicationRepository) error) error {
+	return runInTx(r.db, func(tx *sql.Tx) error {
+		return fn(tx, &ApplicationRepository{q: tx, dialect: r.dialect})
+	})
 }
 
 func (r *ApplicationRepository) Create(app *models.Application) error {
 	id := uuid.New()
 	query := Q(r.dialect, `INSERT INTO applications (id, name, url, description, icon, category, owner_id)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)`)
-	_, err := r.db.Exec(query, id, app.Name, app.URL, app.Description, app.Icon, app.Category, app.OwnerID)
+	_, err := r.q.Exec(query, id, app.Name, app.URL, app.Description, app.Icon, app.Category, app.OwnerID)
 	if err != nil {
 		return fmt.Errorf("creating application: %w", err)
 	}
@@ -34,9 +50,9 @@ func (r *ApplicationRepository) Create(app *models.Application) error {
 
 func (r *ApplicationRepository) GetByID(id uuid.UUID) (*models.Application, error) {
 	app := &models.Application{}
-	query := Q(r.dialect, `SELECT id, name, url, description, icon, category, owner_id, created_at, updated_at
+	query := Q(r.dialect, `SELECT id, name, url, COALESCE(description,''), COALESCE(icon,''), COALESCE(category,''), owner_id, created_at, updated_at
 		FROM applications WHERE id = $1`)
-	err := r.db.QueryRow(query, id).Scan(
+	err := r.q.QueryRow(query, id).Scan(
 		&app.ID, &app.Name, &app.URL, &app.Description, &app.Icon, &app.Category, &app.OwnerID,
 		dbTime(&app.CreatedAt), dbTime(&app.UpdatedAt),
 	)
@@ -51,11 +67,15 @@ func (r *ApplicationRepository) GetByID(id uuid.UUID) (*models.Application, erro
 // application by id. Bare GetByID is for trusted internal callers only.
 func (r *ApplicationRepository) GetByOwner(id, ownerID uuid.UUID) (*models.Application, error) {
 	app := &models.Application{}
-	query := Q(r.dialect, `SELECT id, name, url, description, icon, category, owner_id, created_at, updated_at
+	favorite := "FALSE"
+	if r.dialect.DBType() == DBTypePostgres {
+		favorite = `EXISTS (SELECT 1 FROM application_favorites f WHERE f.application_id=applications.id AND f.user_id=applications.owner_id)`
+	}
+	query := Q(r.dialect, `SELECT id, name, url, COALESCE(description,''), COALESCE(icon,''), COALESCE(category,''), owner_id, created_at, updated_at, `+favorite+`
 		FROM applications WHERE id = $1 AND owner_id = $2`)
-	err := r.db.QueryRow(query, id, ownerID).Scan(
+	err := r.q.QueryRow(query, id, ownerID).Scan(
 		&app.ID, &app.Name, &app.URL, &app.Description, &app.Icon, &app.Category, &app.OwnerID,
-		dbTime(&app.CreatedAt), dbTime(&app.UpdatedAt),
+		dbTime(&app.CreatedAt), dbTime(&app.UpdatedAt), &app.IsFavorite,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("getting application: %w", err)
@@ -80,21 +100,19 @@ func (r *ApplicationRepository) ListByOwner(ownerID uuid.UUID, search, category 
 	}
 
 	// Count total
-	countQuery := Q(r.dialect, `SELECT COUNT(*) FROM applications`+whereClause)
+	countQuery := `SELECT COUNT(*) FROM applications` + whereClause
 	var total int
-	if err := r.db.QueryRow(countQuery, args...).Scan(&total); err != nil {
+	if err := QueryRowQ(r.q, r.dialect, countQuery, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("counting applications: %w", err)
 	}
 
 	// Fetch page
-	dataQuery := `SELECT id, name, url, description, icon, category, owner_id, created_at, updated_at
-		FROM applications` + whereClause + ` ORDER BY created_at DESC`
+	dataQuery := `SELECT id, name, url, COALESCE(description,''), COALESCE(icon,''), COALESCE(category,''), owner_id, created_at, updated_at
+		FROM applications` + whereClause + ` ORDER BY created_at DESC,id`
 	if limit > 0 {
 		dataQuery += fmt.Sprintf(` LIMIT %d OFFSET %d`, limit, offset)
 	}
-	query := Q(r.dialect, dataQuery)
-
-	rows, err := r.db.Query(query, args...)
+	rows, err := QueryQ(r.q, r.dialect, dataQuery, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listing applications: %w", err)
 	}
@@ -115,26 +133,32 @@ func (r *ApplicationRepository) ListByOwner(ownerID uuid.UUID, search, category 
 func (r *ApplicationRepository) Update(app *models.Application) error {
 	query := Q(r.dialect, `UPDATE applications SET name = $1, url = $2, description = $3, icon = $4, category = $5, updated_at = NOW()
 		WHERE id = $6 AND owner_id = $7`)
-	result, err := r.db.Exec(query, app.Name, app.URL, app.Description, app.Icon, app.Category, app.ID, app.OwnerID)
+	result, err := r.q.Exec(query, app.Name, app.URL, app.Description, app.Icon, app.Category, app.ID, app.OwnerID)
 	if err != nil {
 		return fmt.Errorf("updating application: %w", err)
 	}
-	rows, _ := result.RowsAffected()
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
 	if rows == 0 {
-		return fmt.Errorf("application not found or not owned by user")
+		return sql.ErrNoRows
 	}
 	return nil
 }
 
 func (r *ApplicationRepository) Delete(id, ownerID uuid.UUID) error {
 	query := Q(r.dialect, `DELETE FROM applications WHERE id = $1 AND owner_id = $2`)
-	result, err := r.db.Exec(query, id, ownerID)
+	result, err := r.q.Exec(query, id, ownerID)
 	if err != nil {
 		return fmt.Errorf("deleting application: %w", err)
 	}
-	rows, _ := result.RowsAffected()
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
 	if rows == 0 {
-		return fmt.Errorf("application not found or not owned by user")
+		return sql.ErrNoRows
 	}
 	return nil
 }
@@ -142,37 +166,41 @@ func (r *ApplicationRepository) Delete(id, ownerID uuid.UUID) error {
 // Favorites
 
 func (r *ApplicationRepository) ToggleFavorite(userID, appID uuid.UUID) (bool, error) {
-	// Check if favorite exists
-	var existingID uuid.UUID
-	checkQuery := Q(r.dialect, `SELECT id FROM application_favorites WHERE user_id = $1 AND application_id = $2`)
-	err := r.db.QueryRow(checkQuery, userID, appID).Scan(&existingID)
-
-	if err == sql.ErrNoRows {
-		// Add favorite
-		id := uuid.New()
-		insertQuery := Q(r.dialect, `INSERT INTO application_favorites (id, user_id, application_id) VALUES ($1, $2, $3)`)
-		_, err = r.db.Exec(insertQuery, id, userID, appID)
-		if err != nil {
-			return false, fmt.Errorf("adding favorite: %w", err)
-		}
-		return true, nil
+	if r.db != nil {
+		var saved bool
+		err := r.WithTx(func(_ *sql.Tx, scoped *ApplicationRepository) error {
+			var err error
+			saved, err = scoped.ToggleFavorite(userID, appID)
+			return err
+		})
+		return saved, err
 	}
+	// Serialize concurrent toggles against the owned application, even when
+	// the favorite does not exist yet. Foreign and absent IDs are identical.
+	selectOwned := `SELECT id FROM applications WHERE id=$1 AND owner_id=$2`
+	if r.dialect.DBType() != DBTypeSQLite {
+		selectOwned += " FOR UPDATE"
+	}
+	var id uuid.UUID
+	if err := r.q.QueryRow(Q(r.dialect, selectOwned), appID, userID).Scan(&id); err != nil {
+		return false, err
+	}
+	res, err := r.q.Exec(Q(r.dialect, `DELETE FROM application_favorites WHERE user_id=$1 AND application_id=$2`), userID, appID)
 	if err != nil {
-		return false, fmt.Errorf("checking favorite: %w", err)
+		return false, err
 	}
-
-	// Remove favorite
-	deleteQuery := Q(r.dialect, `DELETE FROM application_favorites WHERE id = $1`)
-	_, err = r.db.Exec(deleteQuery, existingID)
-	if err != nil {
-		return false, fmt.Errorf("removing favorite: %w", err)
+	n, err := res.RowsAffected()
+	if err != nil || n > 0 {
+		return false, err
 	}
-	return false, nil
+	_, err = r.q.Exec(Q(r.dialect, `INSERT INTO application_favorites(id,user_id,application_id) VALUES($1,$2,$3)`), uuid.New(), userID, appID)
+	return err == nil, err
 }
 
 func (r *ApplicationRepository) GetFavoriteAppIDs(userID uuid.UUID) (map[uuid.UUID]bool, error) {
-	query := Q(r.dialect, `SELECT application_id FROM application_favorites WHERE user_id = $1`)
-	rows, err := r.db.Query(query, userID)
+	query := Q(r.dialect, `SELECT f.application_id FROM application_favorites f
+        JOIN applications a ON a.id=f.application_id AND a.owner_id=f.user_id WHERE f.user_id=$1`)
+	rows, err := r.q.Query(query, userID)
 	if err != nil {
 		return nil, fmt.Errorf("listing favorites: %w", err)
 	}
@@ -191,7 +219,7 @@ func (r *ApplicationRepository) GetFavoriteAppIDs(userID uuid.UUID) (map[uuid.UU
 
 func (r *ApplicationRepository) GetCategories(ownerID uuid.UUID) ([]string, error) {
 	query := Q(r.dialect, `SELECT DISTINCT category FROM applications WHERE owner_id = $1 AND category != '' ORDER BY category`)
-	rows, err := r.db.Query(query, ownerID)
+	rows, err := r.q.Query(query, ownerID)
 	if err != nil {
 		return nil, fmt.Errorf("listing categories: %w", err)
 	}

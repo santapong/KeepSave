@@ -63,6 +63,7 @@ func run() error {
 		return fmt.Errorf("unsupported key provider")
 	}
 	cs, err := crypto.NewService(key)
+	crypto.SecureZero(key)
 	if err != nil {
 		return err
 	}

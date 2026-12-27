@@ -48,7 +48,13 @@ backend:
     enabled: false
     certFile: ""
     keyFile: ""
+    # Redirects require the exact HTTPS origin, including a nonstandard port.
+    # Leave both disabled when the ingress handles redirects.
     redirect: false
+    applicationOrigin: ""
+    # Public issuing CA in ca.crt, never a server private key. Required for
+    # native TLS. The certificate must cover <release>-backend.<namespace>.svc.
+    trustedCAConfigMap: ""
     cipherSuites: ""
     secretName: ""
   # KMS parameters. Populate whichever KEEPSAVE_KEY_PROVIDER you chose.
@@ -139,9 +145,7 @@ ingress:
   hosts:
     - host: keepsave.example.com
       paths:
-        - path: /api
-          pathType: Prefix
-          service: backend
+        # Keep /api under the same NGINX rules, including the runner denial.
         - path: /
           pathType: Prefix
           service: frontend

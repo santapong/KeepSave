@@ -1,206 +1,83 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import type { APIKey } from '../types';
-import * as api from '../api/client';
-import { Button } from '@/components/ui/button';
+import type { APIKey, Project } from '../types';
+import { listAPIKeys, listProjects } from '../api/client';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
-import { Skeleton } from '@/components/ui/skeleton';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { useToast } from '@/hooks/useToast';
+import { KeyAccountAccess } from '@/components/KeyAccountAccess';
 import { Page, PageHeader } from '@/components/cosmic/primitives';
-import { TypedConfirmModal } from '@/components/TypedConfirmModal';
-import { ArrowLeft, Plus, Copy, Check, Trash2 } from '@/components/icons';
+import { ArrowLeft, KeyRound } from '@/components/icons';
 
+// Application records are account-level and cannot supply a project ID.
+// Keep issuance, one-time display and revocation inside the project workflow.
 export function ApplicationSettingsPage() {
-  const [apiKeys, setApiKeys] = useState<APIKey[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [showCreate, setShowCreate] = useState(false);
-  const [newKeyName, setNewKeyName] = useState('');
-  const [newKeyScopes, setNewKeyScopes] = useState<string[]>(['read']);
-  const [createdKey, setCreatedKey] = useState('');
-  const [copied, setCopied] = useState(false);
-  const [revokeTarget, setRevokeTarget] = useState<APIKey | null>(null);
-  const { toast } = useToast();
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const keys = await api.listAPIKeys();
-      setApiKeys(keys || []);
-    } catch {
-      // ignore
-    }
-    setLoading(false);
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [keys, setKeys] = useState<APIKey[]>([]);
+  const [state, setState] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [project, setProject] = useState('');
+  useEffect(() => {
+    let active = true;
+    Promise.all([listProjects(), listAPIKeys()]).then(([owned, grants]) => {
+      if (!active) return;
+      setProjects(owned);
+      setKeys(grants);
+      setState('ready');
+    }).catch(() => { if (active) setState('failed'); });
+    return () => { active = false; };
   }, []);
-
-  useEffect(() => { load(); }, [load]);
-
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const result = await api.createAPIKey(newKeyName, '', newKeyScopes);
-      setCreatedKey(result.raw_key);
-      setNewKeyName('');
-      setNewKeyScopes(['read']);
-      setShowCreate(false);
-      toast({ title: 'API key created', description: 'Copy it now -- it will not be shown again.' });
-      load();
-    } catch {
-      toast({ title: 'Error', description: 'Failed to create API key.', variant: 'destructive' });
-    }
-  };
-
-  // FE-F01/02/03: revoking a key is destructive — gate it behind a
-  // TypedConfirmModal (type the key name) instead of window.confirm.
-  const performRevoke = async (key: APIKey) => {
-    try {
-      await api.deleteAPIKey(key.id);
-      toast({ title: 'API key revoked', description: 'The key has been permanently revoked.' });
-      load();
-    } catch {
-      toast({ title: 'Error', description: 'Failed to revoke API key.', variant: 'destructive' });
-    }
-  };
-
-  const handleCopy = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    toast({ title: 'Copied to clipboard' });
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  const toggleScope = (scope: string) => {
-    setNewKeyScopes((prev) =>
-      prev.includes(scope) ? prev.filter((s) => s !== scope) : [...prev, scope]
-    );
-  };
 
   return (
     <Page>
       <Link to="/applications" className="cz-btn cz-btn-ghost" style={{ marginBottom: 16, display: 'inline-flex' }}>
         <ArrowLeft size={14} /> Back to Applications
       </Link>
-      <PageHeader
-        eyebrow="Platform · applications"
-        title="Application settings"
-        sub="Manage API keys and view integration documentation for the application dashboard."
-      />
-
-      {/* Created Key Banner */}
-      {createdKey && (
-        <Card className="mb-6 border-green-300 bg-green-50 dark:bg-green-950/30 dark:border-green-800">
-          <CardContent className="p-4">
-            <p className="mb-2 text-sm font-semibold text-green-800 dark:text-green-300">
-              API Key Created! Copy it now -- it won't be shown again.
-            </p>
-            <div className="flex gap-2 items-center">
-              <code className="flex-1 px-3 py-2 bg-white dark:bg-black/20 rounded-lg text-xs font-mono break-all text-green-800 dark:text-green-300">
-                {createdKey}
-              </code>
-              <Button size="sm" onClick={() => handleCopy(createdKey)}>
-                {copied ? <Check className="h-3.5 w-3.5 mr-1" /> : <Copy className="h-3.5 w-3.5 mr-1" />}
-                {copied ? 'Copied!' : 'Copy'}
-              </Button>
-            </div>
+      <PageHeader eyebrow="Platform · applications" title="Application settings"
+        sub="Manage workload keys by project and review the application API." />
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Project API keys</CardTitle>
+            <CardDescription>Choose the project that owns the secrets. Preview names before issuing a key.</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {state === 'loading' && <p role="status">Loading projects…</p>}
+            {state === 'failed' && <p role="alert">Could not load projects. <Link className="underline" to="/">Return to projects</Link></p>}
+            {state === 'ready' && (projects.length === 0
+              ? <Link className="cz-btn cz-btn-primary" to="/">Create a project first</Link>
+              : <>
+                <label className="block text-sm font-medium">Project
+                  <select value={project} onChange={event => setProject(event.target.value)}
+                    className="block w-full mt-2 border bg-background text-foreground rounded-lg p-2">
+                    <option disabled value="">Choose a project</option>
+                    {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                  </select>
+                </label>
+                {project && <Link className="cz-btn cz-btn-primary" to={`/projects/${project}/api-keys`}>
+                  <KeyRound size={16} /> Create or manage keys
+                </Link>}
+                {keys.length > 0 && <h3 className="text-sm font-semibold">Your existing keys</h3>}
+                {keys.map(key => {
+                  const owner = projects.find(p => p.id === key.project_id);
+                  return <div className="space-y-2 pt-3 border-t text-sm break-words" key={key.id}>
+                    <strong>{key.name}</strong>
+                    <p className="text-xs text-muted-foreground">
+                      {owner?.name ?? 'Unavailable project'} · {key.environment?.toUpperCase() ?? 'All environments'} · Created {new Date(key.created_at).toLocaleDateString()}
+                    </p>
+                    <div className="flex flex-wrap gap-1">
+                      {key.scopes.map((scope, i) => <Badge key={i} variant="outline">{scope}</Badge>)}
+                      <KeyAccountAccess grant={key} />
+                    </div>
+                    {owner && <Link to={`/projects/${owner.id}/api-keys`} className="inline-block text-primary underline">Review or revoke {key.name}</Link>}
+                  </div>;
+                })}
+              </>)}
           </CardContent>
         </Card>
-      )}
-
-      {/* Two Column Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Left: API Keys */}
-        <div>
-          <Card>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-4">
-              <CardTitle className="text-base">API Keys</CardTitle>
-              <Button size="sm" onClick={() => setShowCreate(!showCreate)}>
-                {showCreate ? 'Cancel' : <><Plus className="h-3.5 w-3.5 mr-1" /> New Key</>}
-              </Button>
-            </CardHeader>
-            <CardContent>
-              {showCreate && (
-                <form onSubmit={handleCreate} className="p-4 bg-muted rounded-lg mb-4 border space-y-3">
-                  <div className="space-y-2">
-                    <Label>Key Name</Label>
-                    <Input value={newKeyName} onChange={(e) => setNewKeyName(e.target.value)} required placeholder="e.g. ci-pipeline" />
-                  </div>
-                  <div className="space-y-2">
-                    <Label>Scopes</Label>
-                    <div className="flex gap-3 flex-wrap">
-                      {['read', 'write', 'delete'].map((scope) => (
-                        <label key={scope} className="flex items-center gap-1.5 text-sm text-foreground cursor-pointer">
-                          <input type="checkbox" checked={newKeyScopes.includes(scope)} onChange={() => toggleScope(scope)} className="rounded" />
-                          {scope}
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                  <Button type="submit" className="w-full">Create API Key</Button>
-                </form>
-              )}
-
-              {loading ? (
-                <div className="space-y-3">
-                  {[...Array(3)].map((_, i) => (
-                    <div key={i} className="flex items-center justify-between p-3 rounded-lg border">
-                      <div className="space-y-2">
-                        <Skeleton className="h-4 w-32" />
-                        <Skeleton className="h-3 w-48" />
-                      </div>
-                      <Skeleton className="h-8 w-16 rounded" />
-                    </div>
-                  ))}
-                </div>
-              ) : apiKeys.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No API keys yet. Create one to get started.</p>
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Name</TableHead>
-                      <TableHead>Scopes</TableHead>
-                      <TableHead>Created</TableHead>
-                      <TableHead className="text-right">Action</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {apiKeys.map((key) => (
-                      <TableRow key={key.id}>
-                        <TableCell className="font-semibold">{key.name}</TableCell>
-                        <TableCell>
-                          <div className="flex gap-1 flex-wrap">
-                            {(key.scopes || ['read']).map((s) => (
-                              <Badge key={s} variant="secondary" className="text-xs">{s}</Badge>
-                            ))}
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-sm text-muted-foreground">
-                          {new Date(key.created_at).toLocaleDateString()}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <Button variant="destructive" size="sm" onClick={() => setRevokeTarget(key)}>
-                            <Trash2 className="h-3.5 w-3.5 mr-1" />
-                            Revoke
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-            </CardContent>
-          </Card>
-        </div>
-
-        {/* Right: API Reference */}
         <Card>
           <CardHeader>
             <CardTitle className="text-base">API Reference</CardTitle>
             <CardDescription>
-              Use these endpoints to manage applications programmatically. Authenticate with a Bearer token (JWT or API key).
+              Where the application directory is installed, use a human Bearer session. Legacy X-API-Key access requires a matching unrestricted action and no environment limit.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
@@ -211,38 +88,9 @@ export function ApplicationSettingsPage() {
             <EndpointDoc method="DELETE" path="/api/v1/applications/:id" description="Delete an application" />
             <EndpointDoc method="POST" path="/api/v1/applications/:id/favorite" description="Toggle favorite status" />
 
-            <h3 className="text-sm font-bold text-foreground mt-6 mb-2">Example Usage</h3>
-            <pre className="p-3.5 bg-muted rounded-lg border text-xs font-mono text-foreground overflow-auto whitespace-pre-wrap leading-relaxed">{`curl -X GET \\
-  http://localhost:8080/api/v1/applications \\
-  -H "Authorization: Bearer YOUR_API_KEY" \\
-  -H "Content-Type: application/json"
-
-curl -X POST \\
-  http://localhost:8080/api/v1/applications \\
-  -H "Authorization: Bearer YOUR_API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d '{"name":"MedQCNN","url":"http://localhost:8000","icon":"\uD83E\uDDEC","category":"AI & ML"}'`}</pre>
           </CardContent>
         </Card>
       </div>
-
-      <TypedConfirmModal
-        open={!!revokeTarget}
-        onOpenChange={(open) => {
-          if (!open) setRevokeTarget(null);
-        }}
-        title="Revoke API key"
-        description={
-          revokeTarget
-            ? `This permanently revokes the "${revokeTarget.name}" API key. Any client using it will immediately lose access. This action cannot be undone.`
-            : ''
-        }
-        confirmPhrase={revokeTarget?.name ?? ''}
-        confirmLabel="Revoke key"
-        onConfirm={() => {
-          if (revokeTarget) performRevoke(revokeTarget);
-        }}
-      />
     </Page>
   );
 }

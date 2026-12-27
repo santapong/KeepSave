@@ -1,6 +1,10 @@
 package api
 
 import (
+	"database/sql"
+	"errors"
+	"github.com/santapong/KeepSave/backend/internal/auth"
+	"github.com/santapong/KeepSave/backend/internal/authority"
 	"net/http"
 	"strconv"
 
@@ -26,18 +30,29 @@ type CreateApplicationRequest struct {
 	Category    string `json:"category"`
 }
 
-type UpdateApplicationRequest struct {
-	Name        string `json:"name" binding:"required,min=1,max=255"`
-	URL         string `json:"url" binding:"required"`
-	Description string `json:"description"`
-	Icon        string `json:"icon"`
-	Category    string `json:"category"`
+type UpdateApplicationRequest = CreateApplicationRequest
+
+func applicationError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, service.ErrInvalidApplication):
+		WrapError(c, ErrInvalidInput)
+	case errors.Is(err, sql.ErrNoRows):
+		WrapError(c, ErrNotFound)
+	case errors.Is(err, auth.ErrSessionInvalid):
+		WrapError(c, ErrUnauthorized)
+	case errors.Is(err, authority.ErrDenied):
+		WrapError(c, ErrForbidden)
+	default:
+		// Directory input can include private URLs. Never echo a driver
+		// diagnostic in a response or log, even for an audit failure.
+		WrapError(c, ErrServiceUnavailable)
+	}
 }
 
 func (h *ApplicationHandler) Create(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	var req CreateApplicationRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		WrapError(c, Wrap(ErrInvalidInput, err))
+	if !bindLimitedJSON(c, &req, 48<<10) {
 		return
 	}
 
@@ -46,9 +61,9 @@ func (h *ApplicationHandler) Create(c *gin.Context) {
 		return
 	}
 
-	app, err := h.appService.Create(req.Name, req.URL, req.Description, req.Icon, req.Category, userID, c.ClientIP())
+	app, err := h.appService.ForCaller(c.Request.Context(), PrincipalFromContext(c)).Create(req.Name, req.URL, req.Description, req.Icon, req.Category, userID, c.ClientIP())
 	if err != nil {
-		WrapError(c, Wrap(ErrInvalidInput, err))
+		applicationError(c, err)
 		return
 	}
 
@@ -56,6 +71,7 @@ func (h *ApplicationHandler) Create(c *gin.Context) {
 }
 
 func (h *ApplicationHandler) List(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	userID, authedOK := getUserID(c)
 	if !authedOK {
 		return
@@ -82,7 +98,7 @@ func (h *ApplicationHandler) List(c *gin.Context) {
 
 	apps, total, err := h.appService.List(userID, search, category, limit, offset)
 	if err != nil {
-		WrapError(c, err)
+		applicationError(c, err)
 		return
 	}
 
@@ -90,7 +106,11 @@ func (h *ApplicationHandler) List(c *gin.Context) {
 		apps = make([]models.Application, 0)
 	}
 
-	categories, _ := h.appService.GetCategories(userID)
+	categories, err := h.appService.GetCategories(userID)
+	if err != nil {
+		applicationError(c, err)
+		return
+	}
 	if categories == nil {
 		categories = []string{}
 	}
@@ -105,6 +125,7 @@ func (h *ApplicationHandler) List(c *gin.Context) {
 }
 
 func (h *ApplicationHandler) Get(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	appID, err := uuid.Parse(c.Param("appId"))
 	if err != nil {
 		RespondError(c, http.StatusBadRequest, "invalid application id")
@@ -117,7 +138,7 @@ func (h *ApplicationHandler) Get(c *gin.Context) {
 	}
 	app, err := h.appService.Get(appID, userID)
 	if err != nil {
-		RespondError(c, http.StatusNotFound, "application not found")
+		applicationError(c, err)
 		return
 	}
 
@@ -125,6 +146,7 @@ func (h *ApplicationHandler) Get(c *gin.Context) {
 }
 
 func (h *ApplicationHandler) Update(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	appID, err := uuid.Parse(c.Param("appId"))
 	if err != nil {
 		RespondError(c, http.StatusBadRequest, "invalid application id")
@@ -132,8 +154,7 @@ func (h *ApplicationHandler) Update(c *gin.Context) {
 	}
 
 	var req UpdateApplicationRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		WrapError(c, Wrap(ErrInvalidInput, err))
+	if !bindLimitedJSON(c, &req, 48<<10) {
 		return
 	}
 
@@ -142,9 +163,9 @@ func (h *ApplicationHandler) Update(c *gin.Context) {
 		return
 	}
 
-	app, err := h.appService.Update(appID, req.Name, req.URL, req.Description, req.Icon, req.Category, userID, c.ClientIP())
+	app, err := h.appService.ForCaller(c.Request.Context(), PrincipalFromContext(c)).Update(appID, req.Name, req.URL, req.Description, req.Icon, req.Category, userID, c.ClientIP())
 	if err != nil {
-		WrapError(c, Wrap(ErrInvalidInput, err))
+		applicationError(c, err)
 		return
 	}
 
@@ -152,6 +173,7 @@ func (h *ApplicationHandler) Update(c *gin.Context) {
 }
 
 func (h *ApplicationHandler) Delete(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	appID, err := uuid.Parse(c.Param("appId"))
 	if err != nil {
 		RespondError(c, http.StatusBadRequest, "invalid application id")
@@ -163,8 +185,8 @@ func (h *ApplicationHandler) Delete(c *gin.Context) {
 		return
 	}
 
-	if err := h.appService.Delete(appID, userID, c.ClientIP()); err != nil {
-		WrapError(c, Wrap(ErrInvalidInput, err))
+	if err := h.appService.ForCaller(c.Request.Context(), PrincipalFromContext(c)).Delete(appID, userID, c.ClientIP()); err != nil {
+		applicationError(c, err)
 		return
 	}
 
@@ -172,6 +194,7 @@ func (h *ApplicationHandler) Delete(c *gin.Context) {
 }
 
 func (h *ApplicationHandler) ToggleFavorite(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	appID, err := uuid.Parse(c.Param("appId"))
 	if err != nil {
 		RespondError(c, http.StatusBadRequest, "invalid application id")
@@ -183,9 +206,9 @@ func (h *ApplicationHandler) ToggleFavorite(c *gin.Context) {
 		return
 	}
 
-	isFavorite, err := h.appService.ToggleFavorite(userID, appID)
+	isFavorite, err := h.appService.ForCaller(c.Request.Context(), PrincipalFromContext(c)).ToggleFavorite(userID, appID)
 	if err != nil {
-		WrapError(c, err)
+		applicationError(c, err)
 		return
 	}
 

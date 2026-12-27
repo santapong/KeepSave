@@ -55,6 +55,15 @@ describe('ProjectsPage', () => {
     });
   });
 
+  it('opens a project key review without first routing through Secrets', async () => {
+    renderPage();
+    expect(await screen.findByRole('link', { name: 'API keys for My App' })).toHaveAttribute('href', '/projects/p1abcdef/api-keys');
+    expect(screen.queryByRole('region', { name: 'KeepSave workflow' })).toBeNull();
+    expect(screen.getByRole('heading', { name: /All projects/ })).toHaveTextContent('2');
+    await userEvent.type(screen.getByRole('textbox', { name: 'Filter projects' }), 'Backend');
+    expect(screen.getByRole('heading', { name: /Results/ })).toHaveTextContent('1');
+  });
+
   it('shows empty state when no projects', async () => {
     (listProjects as ReturnType<typeof vi.fn>).mockResolvedValue([]);
     renderPage();

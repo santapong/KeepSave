@@ -104,7 +104,7 @@ function GettingStarted() {
 
 function DeveloperGuide() {
   return <>
-    <Card title="Choose a disposable development environment"><p style={stepDesc}>The checkout uses Go/Gin, React 19 + TypeScript, and PostgreSQL 16. CI/build pins are Go 1.27.1 and Node 24.21.0; the Go module minimum is 1.26. Read the repository’s development and resource-budget instructions before starting builds. Do not run the development Compose file with real secrets.</p><CodeBlock code={`git clone https://github.com/santapong/KeepSave.git
+    <Card title="Choose a disposable development environment"><p style={stepDesc}>The checkout uses Go/Gin, React 19 + TypeScript, and PostgreSQL 16. The default CI build uses Go 1.27.5 and Node 24.21.0. The Go module minimum is 1.26. Read the repository’s development and resource-budget instructions before starting builds. Do not run the development Compose file with real secrets.</p><CodeBlock code={`git clone https://github.com/santapong/KeepSave.git
 cd KeepSave
 # Review .env.example and docker-compose.yml first.
 # Prepare unique local keys/configuration; never overwrite existing recovery material.

@@ -1,0 +1,22 @@
+{{- $port := int .Values.backend.port -}}
+{{- if or (lt $port 1) (gt $port 65535) }}
+{{- fail "backend.port must be a valid TCP port" }}
+{{- end }}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" .Release.Namespace) }}
+{{- fail "use a valid Kubernetes namespace" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-frontend-upstream
+data:
+  backend.conf: |
+    {{- if .Values.backend.tls.enabled }}
+    proxy_pass https://{{ .Release.Name }}-backend:{{ $port }};
+    proxy_ssl_server_name on;
+    proxy_ssl_name {{ .Release.Name }}-backend.{{ .Release.Namespace }}.svc;
+    proxy_ssl_trusted_certificate /etc/nginx/keepsave-trust/ca.crt;
+    proxy_ssl_verify on;
+    {{- else }}
+    proxy_pass http://{{ .Release.Name }}-backend:{{ $port }};
+    {{- end }}
