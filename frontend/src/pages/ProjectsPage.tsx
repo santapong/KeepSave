@@ -4,7 +4,8 @@ import { listProjects, createProject, deleteProject, importEnv } from '../api/cl
 import type { Project } from '../types';
 import { useToast } from '@/hooks/useToast';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { Page, PageHeader, Chip } from '../components/cosmic/primitives';
+import { Page } from '../components/cosmic/primitives';
+import { ProjectMark } from '../components/ProjectMark';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '../components/ui/dialog';
 import { ArrowRight, ArrowUpRight, FolderClosed, LayoutGrid, List, Plus, Search, Upload, KeyRound, Cable, GitPullRequest, Trash2, ShieldCheck, X } from '@/components/icons';
 
@@ -148,46 +149,70 @@ export function ProjectsPage() {
 
   return (
     <Page>
-      <PageHeader
-        eyebrow="YOUR WORKSPACE"
-        title="Projects"
-        sub="Your applications. Their secrets. One place to keep them together."
-        actions={<>
-          <button className="cz-btn" onClick={openImport} disabled={importing || loading || projects.length === 0}><Upload size={15} />{importing ? 'Importing…' : 'Import .env'}</button>
-          <button className="cz-btn cz-btn-primary" onClick={() => setShowCreate(true)}><Plus size={16} /> New project</button>
-        </>}
-      />
-
-      <section className="ks-workspace-welcome" aria-label="KeepSave workflow">
-        <div className="ks-welcome-copy"><span className="ks-section-kicker">A LITTLE ORDER. A LOT LESS WORRY.</span><h2>Keep your secrets<br /><em>in their own orbit.</em></h2><p>Separate every environment. Give each tool the access it needs. Review changes before they go live.</p><Link to="/help">Explore the guide <ArrowUpRight size={14} /></Link></div>
-        <div className="ks-welcome-art" aria-hidden="true"><img src="/images/gargantua-horizon.webp" alt="" /></div>
-        <div className="ks-workflow-steps">
-          <div><span><KeyRound size={17} /></span><section><h3>01 <b>Store</b></h3><p>A separate vault for every project.</p></section></div>
-          <div><span><Cable size={17} /></span><section><h3>02 <b>Connect</b></h3><p>Scoped access for your apps and agents.</p></section></div>
-          <div><span><GitPullRequest size={17} /></span><section><h3>03 <b>Promote</b></h3><p>Review changes from Alpha to Production.</p></section></div>
+      <header className="ks-project-hero">
+        <img className="ks-project-horizon" src="/images/gargantua-horizon.webp" alt="" fetchPriority="high" />
+        <div className="ks-project-hero-copy">
+          <span className="ks-project-kicker"><ShieldCheck size={15} /> Encrypted workspace</span>
+          <h1>Projects</h1>
+          <p>Manage secrets and access across Alpha, UAT and Production.</p>
+          <div className="ks-project-hero-actions">
+            <button className="cz-btn cz-btn-primary" onClick={() => setShowCreate(true)}><Plus size={17} /> New project</button>
+            <button className="cz-btn" onClick={openImport} disabled={importing || loading || projects.length === 0}><Upload size={16} />{importing ? 'Importing…' : 'Import .env'}</button>
+          </div>
         </div>
-      </section>
+      </header>
 
-      <div className="ks-projects-heading"><h2>All projects <span>{loading || error ? '—' : projects.length}</span></h2><span className="ks-protection-label"><ShieldCheck size={14} /> Encrypted at rest</span></div>
-      <div className="ks-project-toolbar">
-        <label className="ks-project-search"><Search size={16} /><input aria-label="Filter projects" placeholder="Find a project…" value={filter} onChange={(event) => setFilter(event.target.value)} />{filter && <button type="button" onClick={() => setFilter('')} aria-label="Clear project search"><X size={14} /></button>}</label>
-        <div className="ks-project-display"><select aria-label="Sort projects" value={sort} onChange={(event) => setSort(event.target.value)}><option value="updated">Recently updated</option><option value="created">Recently created</option><option value="name">Name A–Z</option></select><div className="ks-view-switch" aria-label="Project view"><button type="button" aria-label="Grid view" aria-pressed={view === 'grid'} onClick={() => setView('grid')}><LayoutGrid size={16} /></button><button type="button" aria-label="List view" aria-pressed={view === 'list'} onClick={() => setView('list')}><List size={17} /></button></div></div>
-      </div>
+      {!loading && !error && projects.length === 0 &&
+        <section className="ks-workflow-steps" aria-label="KeepSave workflow">
+          <div><span><KeyRound size={19} /></span><section><h3>Store</h3><p>Create a project and add a secret.</p></section></div>
+          <div><span><Cable size={19} /></span><section><h3>Connect</h3><p>Give each workload a scoped key.</p></section></div>
+          <div><span><GitPullRequest size={19} /></span><section><h3>Promote</h3><p>Review changes before production.</p></section></div>
+          <Link to="/help">Explore the guide <ArrowUpRight size={15} /></Link>
+        </section>}
+
+      {(loading || projects.length > 0) && <div className="ks-project-toolbar">
+        <h2>{filter ? 'Results' : 'All projects'} <span aria-live="polite">{loading || error ? '—' : filtered.length}</span></h2>
+        <div className="ks-project-search">
+          <Search size={16} /><input aria-label="Filter projects" placeholder="Find a project…" value={filter}
+            onChange={event => setFilter(event.target.value)} />
+          {filter && <button type="button" onClick={() => setFilter('')} aria-label="Clear project search"><X size={15} /></button>}
+        </div>
+        <div className="ks-project-display">
+          <select aria-label="Sort projects" value={sort} onChange={event => setSort(event.target.value)}>
+            <option value="updated">Recently updated</option><option value="created">Recently created</option><option value="name">Name A–Z</option>
+          </select>
+          <div className="ks-view-switch" role="group" aria-label="Project view">
+            <button type="button" aria-label="Grid view" aria-pressed={view === 'grid'} onClick={() => setView('grid')}><LayoutGrid size={17} /></button>
+            <button type="button" aria-label="List view" aria-pressed={view === 'list'} onClick={() => setView('list')}><List size={18} /></button>
+          </div>
+        </div>
+      </div>}
       {error && <div role="alert" className="cz-login-error">{error} <button className="cz-btn" onClick={loadProjects}>Retry</button></div>}
       {loading ? <div className="ks-project-loading" role="status"><span /> Loading your projects…</div> : error ? null : filtered.length === 0 ?
         <div className="ks-project-empty"><span className="ks-empty-icon"><FolderClosed size={28} strokeWidth={1.4} /></span><h3>{filter ? 'No matching projects' : 'Your first project starts here'}</h3><p>{filter ? 'Try another name or clear your search.' : 'Create a project, then add a secret or bring your existing .env file.'}</p>{filter ? <button className="cz-btn" onClick={() => setFilter('')}>Clear search</button> : <button className="cz-btn cz-btn-primary" onClick={() => setShowCreate(true)}><Plus size={16} /> Create your first project</button>}</div> :
         <div className={`ks-project-grid ${view === 'list' ? 'ks-project-list' : ''}`}>
           {filtered.map((project) => <article className="ks-project-card" key={project.id}>
             <Link to={`/projects/${project.id}`} className="ks-project-card-main" aria-label={`Open ${project.name}`}>
-              <div className="ks-project-card-top"><span className="ks-project-symbol"><FolderClosed size={21} strokeWidth={1.5} /></span><ArrowUpRight className="ks-project-open" size={18} /></div>
-              <div className="ks-project-card-title"><h3>{project.name}</h3><p>{project.description || 'A dedicated vault for your environment secrets.'}</p></div>
-              <div className="ks-project-environments"><Chip>Alpha</Chip><Chip>UAT</Chip><Chip variant="prod">Production</Chip></div>
+              <div className="ks-project-card-top">
+                <ProjectMark name={project.name} />
+                <h3>{project.name}</h3>
+                <ArrowUpRight className="ks-project-open" size={18} />
+              </div>
+              <p>{project.description || 'No description'}</p>
+              <div className="ks-project-environments" aria-label="Environments">
+                <span>Alpha</span><span>UAT</span><span>Production</span>
+              </div>
             </Link>
-            <footer><span>Updated {formatUpdated(project.updated_at)}</span><button type="button" className="ks-project-delete" aria-label={`Delete ${project.name}`} title="Delete project" onClick={() => setDeleteTarget(project)}><Trash2 size={14} /></button></footer>
+            <footer>
+              <time dateTime={project.updated_at}>Updated {formatUpdated(project.updated_at)}</time>
+              <Link className="ks-project-direct" to={`/projects/${project.id}/api-keys`} aria-label={`API keys for ${project.name}`}>
+                <KeyRound size={15} /> API keys
+              </Link>
+              <button type="button" className="ks-project-delete" aria-label={`Delete ${project.name}`} title="Delete project" onClick={() => setDeleteTarget(project)}><Trash2 size={15} /></button>
+            </footer>
           </article>)}
         </div>
       }
-      <div className="ks-projects-footnote"><span>Alpha <ArrowRight size={12} /> UAT <ArrowRight size={12} /> Production</span><p>One project. Three environments. Clear boundaries.</p></div>
 
       {/* Create dialog */}
       <Dialog open={showCreate} onOpenChange={(open) => !creating && setShowCreate(open)}>

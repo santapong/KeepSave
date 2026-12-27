@@ -44,8 +44,13 @@ func TestWorkloadScopesDoNotGrantAccountActions(t *testing.T) {
 		if got := f.call("GET", "/api/v1/agent/activity", "", tc.key, tc.user).Code; got != 200 {
 			t.Errorf("activity summary returned %d", got)
 		}
-		// The base fixture does not install the optional legacy application
-		// tables. An admitted request reaches the handler's own ID check.
+		// Only the PostgreSQL fixture installs the application directory.
+		if f.d.DBType() == repository.DBTypePostgres {
+			if got := f.call("GET", path, "", tc.key, tc.user).Code; got != 200 {
+				t.Errorf("directory returned %d", got)
+			}
+		}
+		// Verify route admission independently of directory persistence.
 		if got := f.call("GET", path+"/invalid-id", "", tc.key, tc.user).Code; got != 400 {
 			t.Errorf("expected application ID validation, got %d", got)
 		}

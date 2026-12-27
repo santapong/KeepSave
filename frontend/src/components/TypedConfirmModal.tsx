@@ -29,6 +29,7 @@ interface TypedConfirmModalProps {
   inputHint?: string;
   /** Called when the user confirms with a matching phrase. */
   onConfirm: () => void;
+  restoreFocus?: () => void;
 }
 
 /**
@@ -51,6 +52,7 @@ export function TypedConfirmModal({
   destructive = true,
   inputHint,
   onConfirm,
+  restoreFocus,
 }: TypedConfirmModalProps) {
   const [typed, setTyped] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -74,7 +76,9 @@ export function TypedConfirmModal({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="sm:max-w-md" onCloseAutoFocus={event => {
+        if (restoreFocus) { event.preventDefault(); restoreFocus(); }
+      }}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>

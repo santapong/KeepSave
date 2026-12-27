@@ -39,6 +39,10 @@ has not deployed it.
 
 The [Rust backend migration](backend-rust/README.md) includes the public widget bootstrap, API document and health probes. Local opt-ins add project and session lists, session revocation, logout, project detail, secret revision metadata and audited current, batch and historical value reads. The [0.1.0 Rust review candidate](docs/releases/rust-secret-writes-0.1.0.md) also supports encrypted secret creation and updates behind a separate switch. Go retains credential issuance, deletion, restore, key rotation and promotion.
 
+## Workload safety release candidate
+
+The [review guide](docs/releases/workload-safety-0.1.0.md) describes the current dashboard, rollout checks and remaining production decisions. The candidate also adds PostgreSQL migration 035 for the private application directory. Project cards link directly to **API keys**, which does not retrieve current secret values. Use the exact commit and checksum in the archive to identify a build.
+
 ## Connect a workload in this review build
 
 Open **Project → API Keys → Create API Key**. Start with Alpha, read-only access and a 24-hour lifetime. Enter exact names or a prefix and preview the matched names before issuing. Save the one-time credential in the workload's private runtime store. The optional job report describes what the workload observed. Storage key rotation, vault access revocation and provider credential replacement are separate operations.

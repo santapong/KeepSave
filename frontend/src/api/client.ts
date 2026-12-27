@@ -214,7 +214,7 @@ const unconfirmedWrite = 'Could not confirm the save. Reload the secret and chec
 export async function request<T>(
   path: string,
   options: RequestInit = {},
-  operation?: 'secret-write' | 'key-create' | 'key-revoke'
+  operation?: 'secret-write' | 'secret-delete' | 'key-create' | 'key-revoke' | { expect: number }
 ): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -236,6 +236,7 @@ export async function request<T>(
     });
   } catch (error) {
     if (writingSecret) throw new Error(unconfirmedWrite);
+    if (operation === 'secret-delete') throw new Error('Could not confirm deletion. Reload the secret before trying again.');
     throw error;
   }
 
@@ -244,6 +245,15 @@ export async function request<T>(
   if (response.ok && ((operation === 'key-create' && response.status !== 201) ||
     (operation === 'key-revoke' && response.status !== 204))) {
     throw new Error('Could not confirm the API key change. Refresh before trying again.');
+  }
+  if (response.ok && typeof operation === 'object' && response.status !== operation.expect) {
+    throw new Error('Unexpected response. Refresh before trying again.');
+  }
+  if (operation === 'secret-delete') {
+    if (response.status === 409) throw new Error('This secret changed. Reload and review its latest revision before deleting.');
+    if (response.status >= 500 || (response.ok && response.status !== 204)) {
+      throw new Error('Could not confirm deletion. Reload the secret before trying again.');
+    }
   }
   if (writingSecret && response.status === 409) {
     throw new Error('This secret changed. Reload its latest revision before saving again.');
@@ -365,8 +375,14 @@ export async function updateSecret(
   return data.secret;
 }
 
-export async function deleteSecret(projectId: string, secretId: string): Promise<void> {
-  await request(`/projects/${projectId}/secrets/${secretId}`, { method: 'DELETE' });
+export async function deleteSecret(projectId: string, secretId: string, revision?: number): Promise<void> {
+  if (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 1)) {
+    throw new Error('Invalid secret revision. Reload before deleting.');
+  }
+  const query = revision === undefined ? '' : '?expected_revision=' + revision;
+  await request(`/projects/${encodeURIComponent(projectId)}/secrets/${encodeURIComponent(secretId)}${query}`, {
+    method: 'DELETE', cache: 'no-store', redirect: 'error',
+  }, 'secret-delete');
 }
 
 // Promotions
@@ -621,10 +637,12 @@ export async function applyTemplate(
 }
 
 // Import/Export .env
-export async function exportEnv(projectId: string, environment: string): Promise<string> {
+export async function exportEnv(projectId: string, environment: string, signal?: AbortSignal): Promise<string> {
   const data = await request<{ content: string }>(
-    `/projects/${projectId}/env-export?environment=${environment}`
+    `/projects/${encodeURIComponent(projectId)}/env-export?environment=${encodeURIComponent(environment)}`,
+    { cache: 'no-store', redirect: 'error', signal }, { expect: 200 }
   );
+  if (typeof data?.content !== 'string') throw new Error('Invalid export response.');
   return data.content;
 }
 
@@ -981,7 +999,7 @@ export async function createApplication(
   const data = await request<{ application: DashboardApplication }>('/applications', {
     method: 'POST',
     body: JSON.stringify({ name, url, description, icon, category }),
-  });
+  }, { expect: 201 });
   return data.application;
 }
 
@@ -996,18 +1014,19 @@ export async function updateApplication(
   const data = await request<{ application: DashboardApplication }>(`/applications/${id}`, {
     method: 'PUT',
     body: JSON.stringify({ name, url, description, icon, category }),
-  });
+  }, { expect: 200 });
   return data.application;
 }
 
 export async function deleteApplication(id: string): Promise<void> {
-  await request(`/applications/${id}`, { method: 'DELETE' });
+  await request(`/applications/${id}`, { method: 'DELETE' }, { expect: 204 });
 }
 
 export async function toggleApplicationFavorite(id: string): Promise<boolean> {
   const data = await request<{ is_favorite: boolean }>(`/applications/${id}/favorite`, {
     method: 'POST',
-  });
+  }, { expect: 200 });
+  if (typeof data?.is_favorite !== 'boolean') throw new Error('Unexpected favorite state.');
   return data.is_favorite;
 }
 

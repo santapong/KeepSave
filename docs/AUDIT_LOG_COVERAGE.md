@@ -38,6 +38,7 @@ audit row. Avoid inventing fields from the historical taxonomy.
 | Owner | Representative current event names | Safe metadata |
 |---|---|---|
 | Identity/login/session adapters | `auth.register`, `auth.login`, `auth.login_failed`, `auth.session_created`, `auth.session_revoked` | Method, session ID, success/failure context; no signed token/hash/password |
+| Application directory | `application.created`, `application.updated`, `application.deleted`, `application.favorite_toggled` | Owner-scoped application ID only. PostgreSQL commits the owner-checked change, audit entry and local `audit.event` job together. No URL, descriptive text, credentials or icon enters these receipts. |
 | Workload status | `workload.health_reported` | Internal key ID and one fixed status. The API writes the latest self-report, audit link and local identity job in one transaction. No raw credential, upstream address, error body or client timestamp. The live report is removed with the API key, while the audit entry is retained. |
 | Organization/project/API-key adapters | `org.created`, `org.member_added`, `org.member_role_updated`, `org.member_removed`, `project.created`, `project.deleted`, `apikey.created`, `apikey.deleted` | Immutable resource IDs, roles, permitted scope metadata; no key plaintext |
 | Vault | `vault.baseline.created`, `secret.created`, `secret.updated`, `secret.deleted`, `secret.read`, `secret.restored`, `key.dek_rotated` | Secret ID, revision, key identifier and environment; no value or ciphertext key material |

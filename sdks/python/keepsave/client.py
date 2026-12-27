@@ -1,4 +1,4 @@
-"""KeepSave Python SDK v2.0.0 client.
+"""KeepSave Python SDK client.
 
 Features:
     - Full CRUD for projects, secrets, promotions, and API keys

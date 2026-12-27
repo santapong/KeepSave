@@ -17,3 +17,9 @@ Only a current read key can report an outcome and revoked keys leave no live rep
 
 The active key count follows Go and Rust through restore and rotation
     Verify Key Usage And Rotation
+
+An older dashboard confirmation cannot delete a newer revision
+    Refuse A Stale Delete
+
+Application favorites survive edits and stay private to their owner
+    Verify Application Directory

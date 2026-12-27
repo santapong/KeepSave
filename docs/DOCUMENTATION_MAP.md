@@ -7,7 +7,7 @@ Current entry points are in [the hub](README.md) and [status](STATUS.md).
 Historical bodies and dated execution evidence remain distinct from current
 source explanations. Retained client examples may still need repair/qualification.
 
-**206 documents.** Regenerate with `python3 scripts/check_docs.py --write-map`.
+**207 documents.** Regenerate with `python3 scripts/check_docs.py --write-map`.
 Validate with `python3 scripts/check_docs.py`. The checker reports unresolved
 historical/vendored links separately; it does not imply those old examples work.
 
@@ -156,6 +156,7 @@ historical/vendored links separately; it does not imply those old examples work.
 | [docs/releases/landing-v2026.10.25.md](releases/landing-v2026.10.25.md) | Dated plan / implementation / publication |
 | [docs/releases/rust-secret-writes-0.1.0.md](releases/rust-secret-writes-0.1.0.md) | Dated plan / implementation / publication |
 | [docs/releases/v1.4.0-rc.1.md](releases/v1.4.0-rc.1.md) | Dated plan / implementation / publication |
+| [docs/releases/workload-safety-0.1.0.md](releases/workload-safety-0.1.0.md) | Dated plan / implementation / publication |
 | [docs/research/BACKEND_NEXT_2026-09-28.md](research/BACKEND_NEXT_2026-09-28.md) | Historical observation / research |
 | [docs/research/BACKLOG.md](research/BACKLOG.md) | Historical observation / research |
 | [docs/research/BEYOND.md](research/BEYOND.md) | Historical observation / research |

@@ -70,7 +70,9 @@ function Health({ report, safety }: { report?: WorkloadReport; safety: KeySafety
   if (!safety.reports_supported) return <span>Unavailable</span>;
   if (!report) return <span>No report</span>;
   return <div>
-    <strong className={report.status === 'success' ? 'ks-key-ok' : 'ks-key-warning'}>{statuses[report.status] ?? 'Unknown outcome'}</strong>
+    <strong className={report.status === 'success' ? 'ks-key-ok ks-reported' : 'ks-key-warning ks-reported'}>
+        <Activity size={15} />{statuses[report.status] ?? 'Unknown outcome'}
+      </strong>
     <small>Reported {new Date(report.reported_at).toLocaleString()}</small>
   </div>;
 }
@@ -142,8 +144,8 @@ function ProjectKeys({ projectId, rotationVersion }: ProjectAPIKeysPanelProps) {
   return <div className="ks-keys">
     <div className="ks-key-top">
       <div>
-        <h2>API Keys</h2>
-        <p>Give each workload a separate key with only the access it needs.</p>
+        <h2>{issuing ? 'Create an API key' : 'API Keys'}</h2>
+        <p>{issuing ? 'Choose the smallest set of permissions your workload needs.' : 'Manage credentials and the last outcome reported by each workload.'}</p>
       </div>
       {!issuing && <div className="ks-key-actions">
         <Button variant="outline" disabled={loading || revoking} onClick={() => { setReportRefresh(n => n + 1); void refresh(); }} aria-label="Refresh keys and reports"><RefreshCw size={16} /></Button>

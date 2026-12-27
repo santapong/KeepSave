@@ -196,3 +196,41 @@ class WorkloadSafety(AuthParity):
         self._stop_go()
         self._start_go()
         usage(3)
+
+    @keyword
+    def refuse_a_stale_delete(self):
+        value = secrets.token_hex(12)
+        self.api(self.rust, "PUT", self.item, 200, {"value": value, "expected_revision": 1})
+        before = self.counts()
+        self.api(self.go_port, "DELETE", self.item + "?expected_revision=1", 409)
+        check(self.counts() == before, "A stale delete changed the journal, audit, jobs or key count")
+        for port in (self.go_port, self.rust):
+            row = self.api(port, "GET", self.item)["secret"]
+            check(row["revision"] == 2 and row["value"] == value, "A newer value was lost")
+        self.api(self.go_port, "DELETE", self.item + "?expected_revision=2", 204)
+        self.api(self.rust, "GET", self.item, 404)
+
+    @keyword
+    def verify_application_directory(self):
+        self.issue()
+        directory = "/api/v1/applications"
+        guest = self._go("POST", "/api/v1/auth/register", 201, payload={
+            "email": "guest@example.invalid", "password": "Gs!" + secrets.token_hex(20) + "4",
+        })
+        other = bearer(guest["token"])
+        item = {"name": "Fixture", "url": "https://example.invalid/notices", "icon": "IN"}
+        saved = self.api(self.go_port, "POST", directory, 201, item)["application"]
+        path = directory + "/" + saved["id"]
+        self.api(self.go_port, "GET", path, 404, headers=other)
+        self.api(self.go_port, "POST", path + "/favorite", 404, headers=other)
+        self.api(self.go_port, "GET", path, 403, headers=self.workload)
+        self.api(self.go_port, "POST", path + "/favorite", 200)
+        item["name"] = "Edited"
+        changed = self.api(self.go_port, "PUT", path, 200, item)["application"]
+        check(changed["name"] == "Edited" and changed["is_favorite"], "Update lost favorite")
+        self._stop_go()
+        self._start_go()
+        detail = self.api(self.go_port, "GET", path)["application"]
+        check(detail["is_favorite"] and detail["name"] == "Edited", "Directory state lost after restart")
+        self.api(self.go_port, "DELETE", path, 204)
+        self.api(self.go_port, "GET", path, 404)

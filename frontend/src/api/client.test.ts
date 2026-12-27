@@ -346,3 +346,27 @@ describe('API key mutation contracts', () => {
     }));
   });
 });
+
+describe('sensitive project actions', () => {
+  it('guards deletion with the displayed revision and refuses stale or ambiguous outcomes', async () => {
+    const { deleteSecret } = await import('./client');
+    global.fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 409 })
+      .mockResolvedValueOnce({ ok: true, status: 202 });
+    await expect(deleteSecret('p', 's', 7)).rejects.toThrow(/changed/);
+    expect(global.fetch).toHaveBeenCalledWith('/api/v1/projects/p/secrets/s?expected_revision=7',
+      expect.objectContaining({ method: 'DELETE', cache: 'no-store', redirect: 'error' }));
+    await expect(deleteSecret('p', 's', 7)).rejects.toThrow(/confirm deletion/);
+    await expect(deleteSecret('p', 's', 0)).rejects.toThrow(/Invalid secret revision/);
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses redirects and caching for an explicit export', async () => {
+    const { exportEnv } = await import('./client');
+    global.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ content: 'TEST_ONLY=example' }) });
+    const controller = new AbortController();
+    await exportEnv('p', 'alpha', controller.signal);
+    expect(global.fetch).toHaveBeenCalledWith('/api/v1/projects/p/env-export?environment=alpha',
+      expect.objectContaining({ cache: 'no-store', redirect: 'error', signal: controller.signal }));
+  });
+});

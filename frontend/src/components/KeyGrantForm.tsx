@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { createAPIKey, previewAPIKey, type KeyPreview } from '../api/client';
 import type { APIKey } from '../types';
 import { AlertTriangle, Eye, KeyRound, ShieldCheck } from './icons';
@@ -75,6 +75,12 @@ export function KeyGrantForm({ projectId, onCancel, onIssued, onUncertain }: For
   const [error, setError] = useState('');
   const [busy, setBusy] = useState<'preview' | 'create' | null>(null);
   const sending = useRef(false);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (!review || !window.matchMedia?.('(max-width: 1050px)').matches) return;
+    reviewHeading.current?.focus({ preventScroll: true });
+    reviewHeading.current?.scrollIntoView?.({ block: 'start' });
+  }, [review]);
   const { scopes, error: scopeError } = scopeRules(filter, names, actions);
   const needsConfirmation = filter !== 'exact' || environment === 'all' || environment === 'prod'
     || actions.some(action => action !== 'read') || !review?.result.matches.length || review.result.truncated;
@@ -135,6 +141,7 @@ export function KeyGrantForm({ projectId, onCancel, onIssued, onUncertain }: For
 
   return <section className="ks-grant cz-card" aria-label="Create a workload key">
     <form onSubmit={preview} onChange={invalidate}>
+      <div className="ks-grant-stage"><span>1</span> Configure access</div>
       <fieldset disabled={busy !== null} className="ks-key-fields">
         <div className="ks-key-pair">
           <label>Key name
@@ -183,13 +190,18 @@ export function KeyGrantForm({ projectId, onCancel, onIssued, onUncertain }: For
       </div>
     </form>
     <aside className="ks-grant-review" aria-label="Access preview" aria-live="polite">
-      <div className="ks-key-eyebrow"><ShieldCheck size={16} /> Access preview</div>
-      <h3>{environments[environment]} <span>·</span> {hours >= 168 ? hours / 24 + ' days' : hours === 1 ? '1 hour' : '24 hours'}</h3>
+      <h3 ref={reviewHeading} tabIndex={-1} className="ks-grant-stage"><span>2</span> Review access</h3>
+      <div className="ks-grant-facts">
+        <div><small>Environment</small><strong>{environments[environment]}</strong></div>
+        <div><small>Lifetime</small><strong>{hours >= 168 ? hours / 24 + ' days' : hours === 1 ? '1 hour' : '24 hours'}</strong></div>
+      </div>
       {environment === 'all' && filter === 'all' && <p className="ks-key-warning">
         Unrestricted actions also apply to the owner’s application directory. Unrestricted read includes account activity.
       </p>}
       {!scopeError && <div className="ks-key-tags">{scopes.map(scope => <code key={scope}>{scope}</code>)}</div>}
-      {!review ? <p>Choose a workload, its environment and the names it needs. Preview lists matching names without opening their values.</p> :
+      {!review ? <div className="ks-preview-prompt">
+        <ShieldCheck size={24} /><p>Preview access to see which names match. Values stay encrypted during review.</p>
+      </div> :
         <>
           <div className="ks-key-matches">
             <strong>{review.result.truncated ? 'First 100 matches' : review.result.matches.length + ' matching ' + (review.result.matches.length === 1 ? 'name' : 'names')}</strong>
@@ -197,7 +209,7 @@ export function KeyGrantForm({ projectId, onCancel, onIssued, onUncertain }: For
             <ul>{review.result.matches.map(({ key, environment: env }) =>
               <li key={env + '/' + key}><code>{key}</code><span>{env}</span></li>)}</ul>
           </div>
-          <p>Expires {new Date(review.grant.expiresAt).toLocaleString()}. Names can change after preview.</p>
+          <p>Expires <time dateTime={review.grant.expiresAt}>{new Date(review.grant.expiresAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</time>. Matches can change after preview.</p>
           {needsConfirmation && <label className="ks-key-confirm">
             <input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
             <span>I reviewed {environment === 'all' ? 'all environments' : environments[environment]}, the permissions and {filter === 'exact' ? 'the selected names' : 'access to future matches'}.</span>

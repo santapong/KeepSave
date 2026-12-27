@@ -75,3 +75,53 @@
   .ks-keys { gap: 14px; }
   .ks-key-list article { gap: 12px; }
 }
+
+.ks-keys .ks-grant-stage {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -.025em;
+  scroll-margin-top: 24px;
+}
+.ks-grant-stage span {
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  border-radius: 50%;
+  color: var(--cz-accent-hi);
+  background: var(--cz-accent-bg);
+  font: 600 13px var(--font-mono);
+}
+.ks-keys .ks-grant { border-radius: 16px; }
+.ks-grant-review { gap: 19px; }
+.ks-grant-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.ks-grant-facts strong { font-size: 17px; font-weight: 550; }
+.ks-grant-facts small { font-size: 13px; margin-bottom: 4px; }
+.ks-grant-review time { color: var(--cz-ink); }
+.ks-keys .ks-preview-prompt { display: flex; align-items: center; gap: 14px; border-radius: 12px; padding: 17px; background: var(--ks-soft); }
+.ks-preview-prompt svg { color: var(--cz-accent); flex: none; }
+.ks-grant-review .ks-key-matches { background: var(--cz-void); padding: 16px 16px 6px; border-radius: 12px; border: 1px solid var(--cz-rule); }
+.ks-key-matches strong { font-size: 14px; font-weight: 600; }
+.ks-key-matches li span { color: var(--cz-ink-mute); font-size: 12px; }
+.ks-key-confirm input { margin-top: 2px; }
+.ks-key-actions button, .ks-grant-review button { min-height: 42px; border-radius: 10px; }
+.ks-keys .ks-reported { display: inline-flex; align-items: center; gap: 6px; }
+.ks-key-list .ks-key-title > div:empty { display: none; }
+.ks-key-list .ks-key-title > strong { font-size: 16px; }
+.ks-keys .ks-key-usage { gap: 9px; margin: 1px 0; font-size: 13px; }
+@media (max-width:580px) {
+  .ks-key-actions { width: 100%; }
+  .ks-key-actions button { flex: 1 1 auto; min-height: 44px; }
+  .ks-key-top .ks-key-actions button:first-child { flex: 0 0 44px; padding-inline: 0; }
+  .ks-grant-review button, .ks-keys .ks-key-list .ks-key-revoke { min-height: 44px; width: 100%; }
+  .ks-grant input:not([type]), .ks-grant textarea, .ks-grant select { font-size: 16px; }
+  .ks-key-options > div { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .ks-key-options label { padding: 8px; gap: 6px; min-height: 44px; }
+  .ks-key-options label:nth-child(3):last-child { grid-column: 1/-1; }
+  .ks-key-options input:disabled + span { opacity: .8; }
+  .ks-keys .ks-grant-stage { font-size: 16px; }
+  .ks-grant-review { padding: 18px; }
+}

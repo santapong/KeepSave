@@ -1,0 +1,59 @@
+# KeepSave 0.1.0 · workload safety candidate
+
+27 December 2026 · Internal vault review on `feat/workload-safety`. Identify the untagged candidate by commit and archive checksum.
+
+## Change and acceptance record
+
+The product owner requested a modern interface, a tested candidate and branch publication for review. The last workload baseline is `81fd349`, following the [Rust write candidate](rust-secret-writes-0.1.0.md). The shared version stays 0.1.0. The implementation is a contained Type 2 change. Existing authentication, scope, encryption, approval and operator boundaries remain in force.
+
+- **Returning users** need to find a project and connect a workload quickly. Show real project metadata, search, environment context and direct links. Preserve the first-use guide. Keep the gold horizon artwork and both themes. A layout change must not add reads of secret values.
+- **Operators** need clear permission, reveal and expiry states. Show the matching grant next to the controls. Test cancellation, stale results, masked values and mobile operation in a built browser.
+- **Application owners** need a real service directory on PostgreSQL. The old flat installation schema was skipped by the versioned migration runner. Restoring the two owner-scoped tables without checked mutations would allow unsafe or unaudited writes. Use an additive migration and apply ownership, input limits and atomic receipt checks before activating this existing surface. Preserve links to Settings even after a failed load.
+- **Release engineering** owns the Linux build and clean extraction test. QA compares Go and Rust through Robot Framework on disposable PostgreSQL, tests the shipped Python SDK and dashboard, and verifies the exact branch revision after publication. The Security Engineer and Tech Lead own human review. The operator owns a staging rollback and installation-specific recovery proof.
+
+One heavy phase at a time, up to two CPU equivalents, 4 GiB, 512 tasks, 20 minutes per phase and 10 GiB temporary storage. Reviewers work in separate scopes. No live credentials, production traffic, repository merge, public release, registry publication or tag are part of this candidate.
+
+## What reviewers can try
+
+1. Open **Projects** and switch between cards and the list. Filter by name or description. Use **API keys** on a project card to go straight to its grants. No secret value read should accompany this navigation.
+2. In a synthetic project, add two Alpha secrets matching `IMPORT_*` and a third unrelated name. Issue a 24-hour read key from **API Keys**. Review matched names and expiry. Test two permitted names, a hidden name and an environment denial. A valid key can report its own outcome. A report is a workload claim, never a live provider test.
+3. Reveal one synthetic value, filter to another row and check that every visible value is masked. Cancel an edit. Reopen it and verify the draft is blank. A stale save or delete returns 409 when the caller supplies the observed revision. To save programmatically, use the Python SDK's `expected_revision` keyword. Legacy callers that omit it still request an unconditional update.
+4. Under **Project actions**, review the plaintext export warning and cancel it. Storage-key rotation preserves grant access and historical values. API-key revocation denies new reads. Retire provider-side credentials separately. Read the [offboarding and encryption notes](../design/2026-12-27-workload-safety/README.md).
+5. Open **Applications** with two synthetic accounts. Create, edit, favorite and delete a private service link. Only the owning account should see it. Use an HTTP(S) URL with no credentials, query or fragment. The icon is short local text or emoji. The application directory stores metadata, never a secret. Application links open only when explicitly selected. No uptime claim is inferred from a saved link.
+
+**Compatibility.** A project API key restricted by name or environment cannot act on the account-wide application directory or activity summary. The matching unrestricted bare action, without an environment restriction, retains its existing account-wide use. Account and provider tokens remain distinct. Review older integrations for this boundary before switching clients.
+
+## Candidate contents
+
+The Linux x86-64 archive contains the Go control API and local Rust server, the Go worker, recovery and operator commands, dashboard assets, widget builds, Rust SQL grant definitions and Python SDK 2.1.0 source and wheel. The Python import now agrees with the existing package metadata. Nothing was published to a package index. The Rust lockfile replaces withdrawn Serde and pin-project-lite versions. The build manifest identifies the exact source and platform, and the dependency inventory covers the three builds. Verify the archive digest separately, then run `sha256sum --check SHA256SUMS` inside the extracted directory.
+
+Serve the frontend as a single-page app with a trusted same-origin gateway. Direct only explicitly enabled Rust operations to the loopback API. The [Rust deployment notes](../../backend-rust/README.md) list the exact opt-ins and database roles. Go still owns sign-in, issuing keys, reports, applications, rotation, restore and migrations. The packaged static dashboard does not include Vite’s development proxy. A failed write must never be replayed blindly. Run the binaries on an isolated test host from an empty private working directory. A local `migrations/` directory can override the embedded migration set. No credentials, runtime configuration or database are bundled.
+
+## Installation and recovery checks
+
+- Before migrating, drain writers. Preserve an independently verified recovery bundle, database backup and wrapping material. Follow the [034 preflight and rollback procedure](../design/2026-12-27-workload-safety/README.md#upgrade-and-rollback). Conflicting history must stop an upgrade without modifying past records. Do not delete or rewrite history to force enrollment.
+- PostgreSQL 035 installs the previously omitted directory and favorites tables. Existing compatible legacy tables and IDs are retained. A composite owner constraint protects new favorites and joins filter historical mismatches. The constraint is deliberately not validated against historic rows during this upgrade. Review incompatible schemas and existing mismatches privately before operator validation. Invalid legacy URLs and icons are suppressed on display without deleting stored data. SQLite and MySQL have no new directory migration.
+- After migration, check each active route, the active data-key count, an authorized and denied read, a guarded edit, the audit chain, the outbox, a real backup and a fresh isolated restore. Go readiness alone checks connectivity. Rust checks the nonce index and counting trigger at startup and readiness when its writer is enabled. Drain an unready endpoint.
+- For route rollback, stop routing new writes, drain the writer and resolve uncertain results using retained history and audit. Verify current and historical values through the matched Go service before resuming. Keep the forward schema, counts, directory data, keys, audit chain and pending jobs. Do not revert the dashboard or API separately to an earlier incompatible release.
+
+## Remaining release decisions
+
+| Owner | Evidence still required before a production decision |
+| --- | --- |
+| Tech Lead and Security Engineer | Human review of this revision, compatibility boundaries, enrollment, controls, secrets handling and failure paths. Team source reviews cannot supply these signatures. |
+| Maintainer and QA | Review branch against `develop`. Require integration CI on the submitted commit. A feature-branch push does not run the repository’s pull-request workflows. Recheck after every change. |
+| Staging operator | Rehearse upgrade, in-flight write reconciliation, rollback, TLS, key-provider custody, backup verification and isolated restoration with the target installation’s own controls. |
+| Product owner | Run the scoped onboarding pilot and review actual user outcomes. Local synthetic trials do not measure customer adoption. |
+
+Social providers, live mail, external tool brokerage, enrolled runners and production capacity are outside this internal vault acceptance. See the [separate platform gates](../validation/2026-10-02-harness-neutral-platform/ACCEPTANCE.md#release-gates). No source review, dependency report or local browser trial substitutes for those checks.
+
+## Repeat the packaged checks
+
+On an unprivileged Linux host, verify the supplied outer SHA-256 before unpacking into a fresh private directory. Use the matching trusted checkout, PostgreSQL 16, Python with pip and Robot Framework 7.4.2, a systemd user session and unprivileged network namespaces. The [verification script](../../scripts/test-workload-candidate.sh) makes its own local database, sets process limits and refuses source or inner-checksum drift. It does not need login credentials or a running service.
+
+```bash
+export PG_BIN=/usr/lib/postgresql/16/bin
+bash /path/to/KeepSave/scripts/test-workload-candidate.sh /path/to/extracted-candidate
+```
+
+The default suite exercises all six workload scenarios. For the full run, build the synthetic Go peer as described in [the Rust verification guide](../../backend-rust/README.md#check-encryption-compatibility-before-value-reads), export its absolute path as `KEEPSAVE_GO_CRYPTO_REFERENCE`, and run the same command once with `KEEPSAVE_PARITY_TIMEZONE=Asia/Bangkok` and once with `KEEPSAVE_PARITY_TIMEZONE=UTC`. The test-only peer stays outside the release archive. The script installs the supplied Python wheel into a temporary directory without a registry lookup and checks the SDK version and entry points. Each invocation prints its private results directory. Keep reports local and inspect them before sharing.

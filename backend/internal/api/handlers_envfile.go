@@ -17,6 +17,7 @@ func NewEnvFileHandler(envFileService *service.EnvFileService) *EnvFileHandler {
 }
 
 func (h *EnvFileHandler) Export(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
 	projectID, err := uuid.Parse(c.Param("id"))
 	if err != nil {
 		RespondError(c, http.StatusBadRequest, "invalid project id")
